@@ -7,7 +7,7 @@
  *    - `xqc-prompt-rewrite` (/xqc-prompt-rewrite): distilled xQc prompt rewriter skill
  * 2. Registers `/xqcify/api/*` on `ctx.webServer`:
  *    - `GET/POST /xqcify/api/health`   plugin diagnostics + live skill registry check
- *    - `GET/POST /xqcify/api/config`   runtime defaults, current route & timeout bounds
+ *    - `GET/POST /xqcify/api/config`   read settings; POST `{ settings }` validates and applies them live
  *    - `GET/POST /xqcify/api/models`   live provider/model catalog via `ctx.llm.listProviders/listModels`
  *    - `POST     /xqcify/api/rewrite`  dual-mode rewrite (`local` v2.0.0 engine | `llm` pinned/default model using xQc Skills)
  *    - `POST     /xqcify/api/cancel`   cooperative abort of an in-flight AI rewrite
@@ -20,7 +20,8 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createRewriter, parseTier, tierLabel, TIERS } from './lib/local-engine.js'
+import { createRewriter, parseTier, tierLabel } from './lib/local-engine.js'
+import settingsSchema from './lib/settings-schema.cjs'
 
 export const name = 'dsh-xqcify'
 
@@ -28,16 +29,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const PACKAGE_ROOT = __dirname
 const SKILLS_ROOT = join(PACKAGE_ROOT, 'skills')
 const BUILTIN_SKILL_NAMES = ['xqc-persona', 'xqc-prompt-rewrite']
-
-const MAX_INPUT_CHARS = 20_000
-const MAX_OUTPUT_TOKENS_THINKING = 32_768
-const MAX_OUTPUT_TOKENS_PLAIN = 4_096
-const DEFAULT_TIMEOUT_MS = 60_000
-const MIN_TIMEOUT_MS = 5_000
-const MAX_TIMEOUT_MS = 300_000
-const MODEL_INFO_TIMEOUT_MS = 1_200
-const MODEL_INFO_TTL_MS = 5 * 60_000
-const MIN_RETRY_MS = 2_000
+const {
+  SETTINGS_DEFAULTS,
+  SETTINGS_LIMITS,
+  ADVANCED_FIELDS,
+  normalizeSettings,
+  validateSettings,
+} = settingsSchema
 
 function parseSkillMarkdown(rawText, fallbackName) {
   const normalized = rawText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
@@ -165,18 +163,18 @@ function cleanRewrittenText(text) {
   return value
 }
 
-function clampTimeout(wanted, fallbackMs) {
+function clampTimeout(wanted, fallbackMs, settings) {
   const value = typeof wanted === 'number' ? wanted : Number(wanted)
   if (!Number.isFinite(value) || value <= 0) return fallbackMs
-  return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(value)))
+  return Math.min(settings.maxTimeoutMs, Math.max(settings.minTimeoutMs, Math.round(value)))
 }
 
-async function resolveModelInfo(llm, provider, model, cache) {
+async function resolveModelInfo(llm, provider, model, cache, settings) {
   if (!llm || typeof llm.resolveModelInfo !== 'function') return null
   const key = `${String(provider)}::${String(model)}`
   if (cache.has(key)) {
     const entry = cache.get(key)
-    if (entry && typeof entry.at === 'number' && Date.now() - entry.at < MODEL_INFO_TTL_MS) {
+    if (entry && typeof entry.at === 'number' && Date.now() - entry.at < settings.modelInfoTtlMs) {
       return entry.value
     }
     cache.delete(key)
@@ -184,7 +182,7 @@ async function resolveModelInfo(llm, provider, model, cache) {
 
   let timer = null
   const guard = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), MODEL_INFO_TIMEOUT_MS)
+    timer = setTimeout(() => resolve(null), settings.modelInfoTimeoutMs)
   })
   let info = null
   try {
@@ -222,9 +220,9 @@ function clampBudget(wanted, ceiling) {
  * Builds the system prompt for the designated rewrite model directly from the
  * bundled `xqc-persona` + `xqc-prompt-rewrite` SKILL.md files (single source of truth).
  */
-function buildLlmSystemPrompt(tier, stt, targetLanguage, roleEnhance) {
-  const rewriteSkill = loadBuiltinSkill('xqc-prompt-rewrite', 550)
-  const personaSkill = roleEnhance ? loadBuiltinSkill('xqc-persona', 550) : null
+function buildLlmSystemPrompt(tier, stt, targetLanguage, roleEnhance, skillRank) {
+  const rewriteSkill = loadBuiltinSkill('xqc-prompt-rewrite', skillRank)
+  const personaSkill = roleEnhance ? loadBuiltinSkill('xqc-persona', skillRank) : null
 
   const langRule =
     targetLanguage === 'zh'
@@ -268,45 +266,58 @@ function buildLlmUserPrompt(text) {
 }
 
 export function apply(ctx, config = {}) {
-  const defaultTier = parseTier(config.defaultTier ?? TIERS.LIVE)
-  const defaultStt = config.defaultStt !== undefined ? Boolean(config.defaultStt) : true
-  const configProvider = typeof config.provider === 'string' ? config.provider.trim() : ''
-  const configModel = typeof config.model === 'string' ? config.model.trim() : ''
-  const temperature = typeof config.temperature === 'number' ? config.temperature : 0.7
-  const hostTimeoutMs = clampTimeout(config.timeoutMs, DEFAULT_TIMEOUT_MS)
-  const skillRank = typeof config.skillRank === 'number' ? config.skillRank : 550
+  const legacyConfig = config && typeof config === 'object' && !Array.isArray(config) ? config : {}
+  const nestedSettings = legacyConfig.settings && typeof legacyConfig.settings === 'object' && !Array.isArray(legacyConfig.settings)
+    ? legacyConfig.settings
+    : {}
+  const configProvider = typeof legacyConfig.provider === 'string' ? legacyConfig.provider.trim() : ''
+  const configModel = typeof legacyConfig.model === 'string' ? legacyConfig.model.trim() : ''
+  // Settings → xQcify is the canonical user-facing store. Legacy top-level
+  // fields (and a nested `settings` object) still seed the boot runtime so
+  // existing cordis.patch.yml customizations keep working during migration.
+  let runtimeSettings = normalizeSettings({ ...legacyConfig, ...nestedSettings })
 
-  const localRewriter = createRewriter({ tier: defaultTier, stt: defaultStt })
+  const localRewriter = createRewriter({ tier: runtimeSettings.tier, stt: runtimeSettings.stt })
   const inFlight = new Map()
   const modelInfoCache = new Map()
+  let invalidateSkills = null
 
   // 1. Register built-in Skills (`xqc-persona` + `xqc-prompt-rewrite`) into `ctx.skills`
   ctx.inject(['skills'], (skillCtx) => {
     skillCtx.effect(() => {
-      return skillCtx.skills.registerProvider(() => ({
-        name: 'dsh-xqcify',
-        async list() {
-          const candidates = []
-          for (const id of BUILTIN_SKILL_NAMES) {
-            const loaded = loadBuiltinSkill(id, skillRank)
-            if (loaded) candidates.push(loaded.candidate)
-          }
-          return candidates
-        },
-        async get(candidate) {
-          const targetId =
-            (candidate && typeof candidate === 'object' && candidate.locator?.skillId) ||
-            (candidate && typeof candidate === 'object' && candidate.name) ||
-            (typeof candidate === 'string' ? candidate : null)
-          if (!targetId || !BUILTIN_SKILL_NAMES.includes(targetId)) return undefined
-          const loaded = loadBuiltinSkill(targetId, skillRank)
-          return loaded?.definition
-        },
-      }))
+      const dispose = skillCtx.skills.registerProvider((providerApi) => {
+        invalidateSkills = providerApi && typeof providerApi.invalidate === 'function'
+          ? () => providerApi.invalidate()
+          : null
+        return {
+          name: 'dsh-xqcify',
+          async list() {
+            const candidates = []
+            for (const id of BUILTIN_SKILL_NAMES) {
+              const loaded = loadBuiltinSkill(id, runtimeSettings.skillRank)
+              if (loaded) candidates.push(loaded.candidate)
+            }
+            return candidates
+          },
+          async get(candidate) {
+            const targetId =
+              (candidate && typeof candidate === 'object' && candidate.locator?.skillId) ||
+              (candidate && typeof candidate === 'object' && candidate.name) ||
+              (typeof candidate === 'string' ? candidate : null)
+            if (!targetId || !BUILTIN_SKILL_NAMES.includes(targetId)) return undefined
+            const loaded = loadBuiltinSkill(targetId, runtimeSettings.skillRank)
+            return loaded?.definition
+          },
+        }
+      })
+      return () => {
+        invalidateSkills = null
+        if (typeof dispose === 'function') dispose()
+      }
     }, 'dsh-xqcify: built-in skills provider')
   })
 
-  function resolveRoute(activeCtx, overrides) {
+  function resolveRoute(activeCtx, overrides, settings = runtimeSettings) {
     const reqProvider = typeof overrides?.provider === 'string' ? overrides.provider.trim() : ''
     const reqModel = typeof overrides?.model === 'string' ? overrides.model.trim() : ''
 
@@ -320,14 +331,14 @@ export function apply(ctx, config = {}) {
       // ignore
     }
 
-    // Priority: per-request override (from Settings UI) > cordis.patch.yml config > active DSH default model
-    const provider = reqProvider || configProvider || sessionProvider
-    const model = reqModel || configModel || sessionModel
+    // Priority: per-request override > live Settings value > legacy cordis config > active DSH default model
+    const provider = reqProvider || settings.provider || configProvider || sessionProvider
+    const model = reqModel || settings.model || configModel || sessionModel
     if (provider && model) return { provider, model }
     return null
   }
 
-  async function runSingleAttempt(llm, route, system, userText, maxTokens, signal, timeoutMs) {
+  async function runSingleAttempt(llm, route, system, userText, maxTokens, signal, timeoutMs, temperature) {
     let output = ''
     let failure = null
     let truncated = false
@@ -427,7 +438,7 @@ export function apply(ctx, config = {}) {
     return { output, failure, truncated }
   }
 
-  async function runLlmRewrite(activeCtx, params, signal) {
+  async function runLlmRewrite(activeCtx, params, signal, requestSettings) {
     const llm = activeCtx.get?.('llm')
     if (!llm || typeof llm.stream !== 'function') {
       const err = new Error('DSH llm service is not available; use local mode instead')
@@ -435,31 +446,44 @@ export function apply(ctx, config = {}) {
       throw err
     }
 
-    const route = resolveRoute(activeCtx, params)
+    const route = resolveRoute(activeCtx, params, requestSettings)
     if (!route) {
       const err = new Error('未检测到可用模型，请在「设置 → xQcify」中指定模型')
       err.code = 'no_route'
       throw err
     }
 
-    const info = await resolveModelInfo(llm, route.provider, route.model, modelInfoCache)
+    const info = await resolveModelInfo(llm, route.provider, route.model, modelInfoCache, requestSettings)
     const thinking = thinksUnavoidably(info)
     const ceiling = outputCeiling(info)
-    let maxTokens = clampBudget(thinking ? MAX_OUTPUT_TOKENS_THINKING : MAX_OUTPUT_TOKENS_PLAIN, ceiling)
+    let maxTokens = clampBudget(
+      thinking ? requestSettings.maxOutputTokensThinking : requestSettings.maxOutputTokensPlain,
+      ceiling,
+    )
 
-    const system = buildLlmSystemPrompt(params.tier, params.stt, params.targetLanguage, params.roleEnhance !== false)
+    const system = buildLlmSystemPrompt(
+      params.tier,
+      params.stt,
+      params.targetLanguage,
+      params.roleEnhance !== false,
+      requestSettings.skillRank,
+    )
     const userText = buildLlmUserPrompt(params.text)
-    const budgetMs = clampTimeout(params.timeoutMs, hostTimeoutMs)
+    const budgetMs = clampTimeout(params.timeoutMs, requestSettings.timeoutMs, requestSettings)
     const started = Date.now()
 
-    let attempt = await runSingleAttempt(llm, route, system, userText, maxTokens, signal, budgetMs)
+    let attempt = await runSingleAttempt(
+      llm, route, system, userText, maxTokens, signal, budgetMs, requestSettings.temperature,
+    )
 
-    const retryBudget = clampBudget(MAX_OUTPUT_TOKENS_THINKING, ceiling)
+    const retryBudget = clampBudget(requestSettings.maxOutputTokensThinking, ceiling)
     if (attempt.truncated && !thinking && retryBudget > maxTokens) {
       const remaining = budgetMs - (Date.now() - started)
-      if (remaining >= MIN_RETRY_MS) {
+      if (remaining >= requestSettings.minRetryMs) {
         maxTokens = retryBudget
-        attempt = await runSingleAttempt(llm, route, system, userText, maxTokens, signal, remaining)
+        attempt = await runSingleAttempt(
+          llm, route, system, userText, maxTokens, signal, remaining, requestSettings.temperature,
+        )
       }
     }
 
@@ -522,7 +546,7 @@ export function apply(ctx, config = {}) {
           if (pathname === '/xqcify/api/health' && (req.method === 'GET' || req.method === 'POST')) {
             const route = resolveRoute(webCtx)
             const skills = BUILTIN_SKILL_NAMES
-              .map((id) => loadBuiltinSkill(id, skillRank)?.candidate)
+              .map((id) => loadBuiltinSkill(id, runtimeSettings.skillRank)?.candidate)
               .filter(Boolean)
               .map((s) => ({ name: s.name, description: s.description }))
             let registeredSkills = null
@@ -560,11 +584,12 @@ export function apply(ctx, config = {}) {
             writeJson(res, 200, {
               ok: true,
               plugin: 'dsh-xqcify',
-              defaultTier,
-              defaultStt,
-              timeoutMs: hostTimeoutMs,
-              minTimeoutMs: MIN_TIMEOUT_MS,
-              maxTimeoutMs: MAX_TIMEOUT_MS,
+              defaultTier: runtimeSettings.tier,
+              defaultStt: runtimeSettings.stt,
+              timeoutMs: runtimeSettings.timeoutMs,
+              minTimeoutMs: runtimeSettings.minTimeoutMs,
+              maxTimeoutMs: runtimeSettings.maxTimeoutMs,
+              skillRank: runtimeSettings.skillRank,
               provider: route?.provider ?? null,
               model: route?.model ?? null,
               hasLlm: Boolean(webCtx.get?.('llm')),
@@ -576,17 +601,74 @@ export function apply(ctx, config = {}) {
             return
           }
 
-          // Runtime config & default route bounds
+          // Runtime config read/write. POST with a `settings` object updates the
+          // live Host runtime immediately; POST without one is a read (used by
+          // the Settings page and toolbar bootstrap).
           if (pathname === '/xqcify/api/config' && (req.method === 'GET' || req.method === 'POST')) {
+            let updated = false
+            if (req.method === 'POST') {
+              let body
+              try {
+                body = await readJsonBody(req)
+              } catch (err) {
+                writeJson(res, 400, {
+                  ok: false,
+                  code: 'invalid_json',
+                  error: { message: err instanceof Error ? err.message : String(err) },
+                })
+                return
+              }
+              if (body && body.settings !== undefined) {
+                if (body.settings === null || typeof body.settings !== 'object' || Array.isArray(body.settings)) {
+                  writeJson(res, 400, {
+                    ok: false,
+                    code: 'invalid_settings',
+                    error: { message: 'settings must be an object' },
+                    errors: [{ field: 'settings', code: 'not_object', message: 'settings must be an object' }],
+                  })
+                  return
+                }
+                const candidate = { ...runtimeSettings, ...body.settings }
+                const validation = validateSettings(candidate)
+                if (!validation.ok) {
+                  writeJson(res, 400, {
+                    ok: false,
+                    code: 'invalid_settings',
+                    error: { message: validation.errors.map((entry) => entry.message).join(' ') },
+                    errors: validation.errors,
+                  })
+                  return
+                }
+                const previousSkillRank = runtimeSettings.skillRank
+                runtimeSettings = normalizeSettings(candidate)
+                if (runtimeSettings.skillRank !== previousSkillRank && invalidateSkills) {
+                  try {
+                    invalidateSkills()
+                  } catch {
+                    // The next catalog read still picks up the new rank.
+                  }
+                }
+                updated = true
+              }
+            }
+
             const route = resolveRoute(webCtx)
             const llm = webCtx.get?.('llm')
-            const info = route ? await resolveModelInfo(llm, route.provider, route.model, modelInfoCache) : null
+            const info = route
+              ? await resolveModelInfo(llm, route.provider, route.model, modelInfoCache, runtimeSettings)
+              : null
             const thinking = thinksUnavoidably(info)
             const ceiling = outputCeiling(info)
             writeJson(res, 200, {
               ok: true,
-              defaultTier,
-              defaultStt,
+              updated,
+              settings: { ...runtimeSettings },
+              defaults: { ...SETTINGS_DEFAULTS },
+              limits: SETTINGS_LIMITS,
+              fields: ADVANCED_FIELDS,
+              settingsVersion: settingsSchema.SETTINGS_VERSION,
+              defaultTier: runtimeSettings.tier,
+              defaultStt: runtimeSettings.stt,
               provider: route?.provider ?? null,
               model: route?.model ?? null,
               configProvider: configProvider || null,
@@ -594,11 +676,14 @@ export function apply(ctx, config = {}) {
               ready: Boolean(route) && typeof llm?.stream === 'function',
               thinking,
               maxTokens: route
-                ? clampBudget(thinking ? MAX_OUTPUT_TOKENS_THINKING : MAX_OUTPUT_TOKENS_PLAIN, ceiling)
+                ? clampBudget(
+                  thinking ? runtimeSettings.maxOutputTokensThinking : runtimeSettings.maxOutputTokensPlain,
+                  ceiling,
+                )
                 : null,
-              timeoutMs: hostTimeoutMs,
-              minTimeoutMs: MIN_TIMEOUT_MS,
-              maxTimeoutMs: MAX_TIMEOUT_MS,
+              timeoutMs: runtimeSettings.timeoutMs,
+              minTimeoutMs: runtimeSettings.minTimeoutMs,
+              maxTimeoutMs: runtimeSettings.maxTimeoutMs,
             })
             return
           }
@@ -661,23 +746,26 @@ export function apply(ctx, config = {}) {
             let onClose = null
             try {
               const body = await readJsonBody(req)
+              // One immutable snapshot per request: settings changed by another
+              // request while this one is streaming cannot mix two configurations.
+              const requestSettings = { ...runtimeSettings }
               const text = typeof body.text === 'string' ? body.text.replace(/\u200B/g, '').trim() : ''
               if (!text) {
                 writeJson(res, 400, { ok: false, code: 'empty_input', error: { message: '输入提示词为空' } })
                 return
               }
-              if (text.length > MAX_INPUT_CHARS) {
+              if (text.length > requestSettings.maxInputChars) {
                 writeJson(res, 400, {
                   ok: false,
                   code: 'too_long',
-                  error: { message: `输入超过 ${MAX_INPUT_CHARS} 字符上限` },
+                  error: { message: `输入超过 ${requestSettings.maxInputChars} 字符上限` },
                 })
                 return
               }
 
               const mode = body.mode === 'llm' ? 'llm' : 'local'
-              const tier = parseTier(body.tier ?? defaultTier)
-              const stt = body.stt !== undefined ? Boolean(body.stt) : defaultStt
+              const tier = parseTier(body.tier ?? requestSettings.tier)
+              const stt = body.stt !== undefined ? Boolean(body.stt) : requestSettings.stt
               const targetLanguage =
                 body.targetLanguage === 'zh' || body.targetLanguage === 'en' ? body.targetLanguage : 'auto'
 
@@ -723,6 +811,7 @@ export function apply(ctx, config = {}) {
                   roleEnhance: body.roleEnhance !== false,
                 },
                 controller.signal,
+                requestSettings,
               )
               writeJson(res, 200, { ok: true, requestId, value: llmRes })
             } catch (err) {

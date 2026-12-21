@@ -47,10 +47,11 @@ function isSubsequence(needle, haystack) {
 
 const packageJson = readJson('package.json')
 const engine = loadEngine()
+const settings = require('../lib/settings-schema.cjs')
 
 test('manifest identifies the bundle, client half, and DSH compatibility', () => {
   assert.equal(packageJson.name, 'dsh-xqcify')
-  assert.equal(packageJson.version, '1.1.0')
+  assert.equal(packageJson.version, '1.2.0')
   assert.equal(packageJson.type, 'module')
   assert.equal(packageJson.license, 'MIT')
   assert.equal(packageJson.main, './index.js')
@@ -78,7 +79,7 @@ test('manifest exports and packaged files exist', () => {
   assert.ok(packageJson.files.includes('lib'))
   assert.ok(packageJson.files.includes('skills'))
   assert.ok(packageJson.files.includes('locale/*.json'))
-  for (const required of ['lib/local-engine.js', 'skills/xqc-persona/SKILL.md', 'skills/xqc-prompt-rewrite/SKILL.md']) {
+  for (const required of ['lib/local-engine.js', 'lib/settings-schema.cjs', 'skills/xqc-persona/SKILL.md', 'skills/xqc-prompt-rewrite/SKILL.md']) {
     assert.ok(exists(required), `missing integrated suite file ${required}`)
   }
 })
@@ -88,6 +89,95 @@ test('bundle patch inserts one xqcify row', () => {
   assert.match(patch, /-\s+id:\s*xqcify/)
   assert.match(patch, /name:\s*['"]?dsh-xqcify['"]?/)
   assert.equal((patch.match(/\bid:\s*xqcify\b/g) || []).length, 1)
+  assert.match(patch, /config:\s*\{\}/)
+  for (const legacyKey of ['defaultTier:', 'defaultStt:', 'temperature:', 'timeoutMs:', 'skillRank:']) {
+    assert.equal(patch.includes(legacyKey), false, `bundle patch must not hardcode ${legacyKey}`)
+  }
+})
+
+test('shared settings schema centralizes defaults, bounds, migration, and validation', () => {
+  assert.deepEqual({ ...settings.SETTINGS_DEFAULTS }, {
+    enabled: true,
+    tier: 'live',
+    stt: true,
+    provider: '',
+    model: '',
+    lang: 'auto',
+    roleEnhance: true,
+    timeoutMs: 60000,
+    minTimeoutMs: 5000,
+    maxTimeoutMs: 300000,
+    temperature: 0.7,
+    maxInputChars: 20000,
+    maxOutputTokensPlain: 4096,
+    maxOutputTokensThinking: 32768,
+    modelInfoTimeoutMs: 1200,
+    modelInfoTtlMs: 300000,
+    minRetryMs: 2000,
+    skillRank: 550,
+  })
+  assert.deepEqual(Array.from(settings.ADVANCED_KEYS), [
+    'temperature', 'maxInputChars', 'maxOutputTokensPlain', 'maxOutputTokensThinking',
+    'minTimeoutMs', 'maxTimeoutMs', 'modelInfoTimeoutMs', 'modelInfoTtlMs', 'minRetryMs', 'skillRank',
+  ])
+  for (const key of Object.keys(settings.SETTINGS_LIMITS)) {
+    assert.equal(typeof settings.SETTINGS_DEFAULTS[key], 'number', `missing default for ${key}`)
+    const limit = settings.SETTINGS_LIMITS[key]
+    assert.ok(limit.min <= settings.SETTINGS_DEFAULTS[key] && settings.SETTINGS_DEFAULTS[key] <= limit.max, `default outside bounds for ${key}`)
+  }
+  for (const field of settings.ADVANCED_FIELDS) {
+    assert.ok(field.key in settings.SETTINGS_DEFAULTS, `advanced field ${field.key} has no default`)
+    assert.ok(field.key in settings.SETTINGS_LIMITS, `advanced field ${field.key} has no bounds`)
+    assert.ok(field.scale > 0, `advanced field ${field.key} needs a display scale`)
+  }
+
+  const migrated = settings.normalizeSettings({
+    tier: 'rage128', stt: false, roleEnhance: false, timeoutMs: null, provider: ' wb ', model: ' m ',
+  })
+  assert.equal(migrated.tier, 'rage128')
+  assert.equal(migrated.stt, false)
+  assert.equal(migrated.roleEnhance, false)
+  assert.equal(migrated.timeoutMs, 60000, 'legacy null timeout must fall back to the default')
+  assert.equal(migrated.provider, 'wb')
+  assert.equal(migrated.model, 'm')
+  assert.equal(migrated.temperature, 0.7)
+  assert.equal(Object.keys(migrated).length, Object.keys(settings.SETTINGS_DEFAULTS).length)
+  assert.equal(settings.normalizeSettings({ defaultTier: 'steady', defaultStt: false, defaultLang: 'en' }).tier, 'steady')
+  assert.equal(settings.normalizeSettings({ defaultStt: false }).stt, false)
+  assert.equal(settings.normalizeSettings({ defaultLang: 'en' }).lang, 'en')
+
+  const clamped = settings.normalizeSettings({
+    temperature: 99,
+    maxInputChars: 1,
+    minTimeoutMs: 60000,
+    maxTimeoutMs: 5000,
+    timeoutMs: 1,
+    maxOutputTokensPlain: 999999,
+    maxOutputTokensThinking: 1,
+    skillRank: -5,
+  })
+  assert.equal(clamped.temperature, 2)
+  assert.equal(clamped.maxInputChars, 1000)
+  assert.ok(clamped.maxTimeoutMs > clamped.minTimeoutMs)
+  assert.ok(clamped.timeoutMs >= clamped.minTimeoutMs && clamped.timeoutMs <= clamped.maxTimeoutMs)
+  assert.ok(clamped.maxOutputTokensThinking >= clamped.maxOutputTokensPlain)
+  assert.equal(clamped.maxOutputTokensPlain, 32768)
+  assert.equal(clamped.skillRank, 0)
+
+  assert.equal(settings.validateSettings({
+    temperature: 0.2,
+    maxOutputTokensPlain: 512,
+    maxOutputTokensThinking: 2048,
+    minTimeoutMs: 5000,
+    maxTimeoutMs: 30000,
+    timeoutMs: 10000,
+  }).ok, true)
+  assert.equal(settings.validateSettings({ temperature: 3 }).errors[0].code, 'out_of_range')
+  assert.equal(settings.validateSettings({ temperature: '0.5' }).errors[0].code, 'not_number')
+  assert.equal(settings.validateSettings({ maxOutputTokensThinking: 1024 }).errors[0].code, 'must_be_gte_plain')
+  assert.equal(settings.validateSettings({ maxTimeoutMs: 30000 }).errors[0].code, 'out_of_dynamic_range')
+  assert.equal(settings.validateSettings({ maxTimeoutMs: 5000, minTimeoutMs: 5000 }).errors
+    .some(entry => entry.code === 'must_exceed_min'), true)
 })
 
 test('Host entry exposes the integrated xQcify host plugin', () => {
@@ -95,6 +185,9 @@ test('Host entry exposes the integrated xQcify host plugin', () => {
   assert.match(host, /export const name = 'dsh-xqcify'/)
   assert.match(host, /export function apply\(ctx, config = \{\}\)/)
   assert.match(host, /from '\.\/lib\/local-engine\.js'/)
+  assert.match(host, /from '\.\/lib\/settings-schema\.cjs'/)
+  assert.match(host, /validateSettings/)
+  assert.match(host, /pathname === '\/xqcify\/api\/config'/)
   assert.match(host, /ctx\.inject\(\['skills'\]/)
   assert.match(host, /ctx\.inject\(\['webServer'\]/)
   assert.match(host, /registerProvider/)
@@ -102,6 +195,9 @@ test('Host entry exposes the integrated xQcify host plugin', () => {
   assert.match(host, /path: '\/xqcify\/api'/)
   assert.match(host, /provider: 'dsh-xqcify'/)
   assert.doesNotMatch(host, /xqc-suite|source: \{ kind: 'plugin'/)
+  for (const oldConstant of ['MAX_INPUT_CHARS', 'MAX_OUTPUT_TOKENS_THINKING', 'MIN_RETRY_MS', 'MODEL_INFO_TTL_MS']) {
+    assert.equal(host.includes(`const ${oldConstant}`), false, `host must read ${oldConstant} from the shared schema`)
+  }
 })
 
 test('bundled skills are complete and use the expected names', () => {
@@ -235,6 +331,20 @@ test('built client embeds the original engine and license header', () => {
   assert.equal((client.match(/Copyright \(c\) 2026 wishlessable and contributors/g) || []).length >= 1, true)
 })
 
+test('built client embeds the shared settings schema and renders all advanced fields', () => {
+  const client = read('client.js')
+  assert.ok(client.includes('const settingsSchema = xqcifySettingsSchemaModule.exports;'))
+  assert.ok(client.includes('const SETTINGS_VERSION = 2'))
+  assert.equal(client.includes('@@XQCIFY_SETTINGS_SCHEMA@@'), false)
+  assert.equal(client.includes('@@XQCIFY_ENGINE@@'), false)
+  for (const field of settings.ADVANCED_FIELDS) {
+    assert.ok(client.includes(`settings.advanced.${field.key}.label`), `built client is missing advanced label for ${field.key}`)
+    assert.ok(client.includes(`settings.advanced.${field.key}.hint`), `built client is missing advanced hint for ${field.key}`)
+  }
+  assert.ok(client.includes('dsh-xq-advanced-grid'))
+  assert.ok(client.includes('dsh-xq-advanced-field'))
+})
+
 test('client is self-contained apart from the allowed React import', () => {
   const client = read('client.js')
   const template = read('src/client.js')
@@ -246,6 +356,7 @@ test('client is self-contained apart from the allowed React import', () => {
   assert.doesNotMatch(template, /@deepseek-ai\/dsh-client-ui-primitives|@deepseek-ai\/dsh-client-ui-conversation['"]/)
   assert.doesNotMatch(client, /@deepseek-ai\/dsh-client-ui-primitives|@deepseek-ai\/dsh-client-ui-conversation['"]/)
   assert.doesNotMatch(client, /@@XQCIFY_ENGINE@@/)
+  assert.doesNotMatch(client, /@@XQCIFY_SETTINGS_SCHEMA@@/)
 })
 
 test('client CSS uses only inspected DSH alias theme tokens', () => {
@@ -275,6 +386,9 @@ test('client wires the dock, AI preview, guarded writes, and settings-only confi
     'readStoredDraftState', 'CONVERSATION_STORAGE_PREFIX', 'BUSY_PHASES', 'writeBlocked',
     'pendingBaseRef', 'requestIdRef', 'abortRequest', 'cancelLlm', 'error.draftChanged',
     'settings.title', 'settings.modelTitle', 'settings.save', 'settings.note',
+    'settings.advancedTitle', 'settings.advancedNote', 'settings.advanced.', 'ADVANCED_FIELDS',
+    'settingsSchema.SETTINGS_DEFAULTS', 'settingsSchema.normalizeSettings', 'settingsSchema.validateSettings',
+    'bootstrapPrefs', 'hasStoredPrefs', 'patchAdvanced', 'validationErrorText', 'settings.syncFailed',
     'savePrefs', 'PREFS_EVENT', 'LEGACY_SUITE_PREFS_KEY',
     "role: 'dialog'", "'aria-modal': 'true'", 'dialog.replace', 'dialog.reroll', 'dialog.pending',
   ]) assert.ok(source.includes(needle), `missing client contract piece: ${needle}`)
@@ -288,8 +402,18 @@ test('client wires the dock, AI preview, guarded writes, and settings-only confi
   const usedKeys = new Set()
   for (const match of source.matchAll(/\b(?:t|tf)\('([^']+)'/g)) usedKeys.add(match[1])
   for (const key of usedKeys) {
-    if (key === 'tier.' || key === 'lang.') continue
+    if (key === 'tier.' || key === 'lang.' || key.endsWith('.')) continue
     assert.equal((dict.match(new RegExp(`'${key.replace(/\./g, '\\.')}'`, 'g')) || []).length, 2, `missing bilingual key ${key}`)
+  }
+  for (const field of settings.ADVANCED_FIELDS) {
+    for (const suffix of ['label', 'hint']) {
+      const key = `settings.advanced.${field.key}.${suffix}`
+      assert.equal((dict.match(new RegExp(`'${key.replace(/\./g, '\\.')}'`, 'g')) || []).length, 2, `missing bilingual advanced key ${key}`)
+    }
+  }
+  for (const unit of ['chars', 'tokens', 's', 'ms', 'rank']) {
+    const key = `settings.unit.${unit}`
+    assert.equal((dict.match(new RegExp(`'${key.replace(/\./g, '\\.')}'`, 'g')) || []).length, 2, `missing bilingual unit key ${key}`)
   }
   for (const key of ['btn.quick', 'btn.llm', 'btn.restore', 'settings.modelTitle', 'settings.save', 'dialog.title', 'dialog.replace', 'error.draftChanged']) {
     assert.ok(usedKeys.has(key), `expected client to reference ${key}`)
@@ -299,12 +423,20 @@ test('client wires the dock, AI preview, guarded writes, and settings-only confi
   }
 })
 
-test('built client module loads and registers its dock and settings entries without side effects', () => {
+test('built client loads, migrates legacy prefs, renders all advanced settings, and registers both entries', () => {
   let loaded = null
+  const storage = new Map([
+    ['dsh-xqc-suite:settings', JSON.stringify({ tier: 'rage128', stt: false, timeoutMs: null })],
+  ])
   const sandbox = {
     window: {
       __ModuleLoader__: {
         load(definition) { loaded = definition },
+      },
+      localStorage: {
+        getItem(key) { return storage.has(key) ? storage.get(key) : null },
+        setItem(key, value) { storage.set(key, String(value)) },
+        removeItem(key) { storage.delete(key) },
       },
     },
     document: {
@@ -319,7 +451,10 @@ test('built client module loads and registers its dock and settings entries with
   assert.equal(loaded.id, 'dsh-xqcify')
   assert.equal(typeof loaded.factory, 'function')
   const fakeReact = {
-    createElement() { throw new Error('render is not part of this smoke test') },
+    Fragment: 'Fragment',
+    createElement(type, props, ...children) {
+      return { type, props: props || {}, children: children.flat(Infinity) }
+    },
     useCallback: callback => callback,
     useEffect() {},
     useRef: value => ({ current: value }),
@@ -377,6 +512,40 @@ test('built client module loads and registers its dock and settings entries with
   assert.equal(settings.options.label(), 'xQcify')
   assert.equal(typeof settings.view, 'function')
   assert.notEqual(composer.view, settings.view)
+  const settingsTree = settings.view({})
+  const inputs = new Map()
+  const activeTiers = []
+  const visit = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') return
+    if (Array.isArray(node)) { for (const child of node) visit(child); return }
+    if (typeof node.type === 'function') { visit(node.type(node.props || {})); return }
+    if (node.type === 'input' && node.props && node.props.id) inputs.set(node.props.id, node)
+    if (node.props && node.props.role === 'radio' && node.props['aria-checked'] === true) activeTiers.push(node.props['data-tier'])
+    if (node.children) visit(node.children)
+  }
+  visit(settingsTree)
+  assert.equal(activeTiers.length, 1)
+  assert.equal(activeTiers[0], 'rage128')
+  const expectedInputs = {
+    'dsh-xq-timeout': '60',
+    'dsh-xq-temperature': '0.7',
+    'dsh-xq-maxInputChars': '20000',
+    'dsh-xq-maxOutputTokensPlain': '4096',
+    'dsh-xq-maxOutputTokensThinking': '32768',
+    'dsh-xq-minTimeoutMs': '5',
+    'dsh-xq-maxTimeoutMs': '300',
+    'dsh-xq-modelInfoTimeoutMs': '1200',
+    'dsh-xq-modelInfoTtlMs': '300',
+    'dsh-xq-minRetryMs': '2000',
+    'dsh-xq-skillRank': '550',
+  }
+  for (const [id, value] of Object.entries(expectedInputs)) {
+    assert.ok(inputs.has(id), `settings UI is missing input ${id}`)
+    assert.equal(inputs.get(id).props.value, value, `settings UI rendered the wrong value for ${id}`)
+  }
+  assert.equal(inputs.get('dsh-xq-timeout').props.min, '5')
+  assert.equal(inputs.get('dsh-xq-timeout').props.max, '300')
+  assert.equal(storage.get('dsh-xqcify:prefs'), undefined, 'rendering alone must not persist a migration')
   assert.equal(sandbox.document.head.children.length, 1)
   assert.match(sandbox.document.head.children[0].textContent, /\.dsh-xq-settings\{/)
   assert.match(sandbox.document.head.children[0].textContent, /\.dsh-xq-dialog\{/)
@@ -400,6 +569,82 @@ async function testAsync(name, fn) {
     console.error(`not ok - ${name}`)
     throw error
   }
+}
+
+function fakeApiRequest(method, pathname, payload) {
+  const hasBody = payload !== undefined
+  return {
+    method,
+    url: pathname,
+    headers: hasBody ? { 'content-type': 'application/json' } : {},
+    async *[Symbol.asyncIterator]() {
+      if (hasBody) yield Buffer.from(JSON.stringify(payload))
+    },
+  }
+}
+
+function fakeApiResponse() {
+  return {
+    status: 0,
+    headers: null,
+    body: '',
+    writableEnded: false,
+    writeHead(status, headers) { this.status = status; this.headers = headers },
+    end(body) { this.body = body; this.writableEnded = true },
+    on() {},
+    off() {},
+  }
+}
+
+async function invokeApi(route, method, pathname, payload) {
+  const req = fakeApiRequest(method, pathname, payload)
+  const res = fakeApiResponse()
+  await route.handler(req, res)
+  assert.ok(res.writableEnded, `route ${pathname} did not end its response`)
+  return { status: res.status, data: JSON.parse(res.body) }
+}
+
+async function createHostHarness(config = {}, llm) {
+  const host = await import(new URL('../index.js', import.meta.url))
+  const providers = []
+  const routes = []
+  const cleanups = []
+  const invalidations = { count: 0 }
+  const ctx = {
+    effect(callback) {
+      const cleanup = callback()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+      return cleanup
+    },
+    inject(_deps, callback) { callback(ctx) },
+    get(key) {
+      if (key === 'skills') return ctx.skills
+      if (key === 'webServer') return ctx.webServer
+      if (key === 'llm') return llm
+      if (key === 'agentDefaultModel') return ctx.agentDefaultModel
+      return undefined
+    },
+    agentDefaultModel: { currentSelection() { return null } },
+    skills: {
+      registerProvider(create) {
+        providers.push(create({
+          signal: new AbortController().signal,
+          invalidate() { invalidations.count += 1 },
+        }))
+        return () => {}
+      },
+    },
+    webServer: {
+      register(route) {
+        routes.push(route)
+        return () => {}
+      },
+    },
+  }
+  host.apply(ctx, config)
+  assert.equal(providers.length, 1)
+  assert.equal(routes.length, 1)
+  return { ctx, provider: providers[0], route: routes[0], cleanups, invalidations }
 }
 
 await testAsync('local ESM engine exposes the v2.0.0 API and rewrites locally', async () => {
@@ -465,6 +710,265 @@ await testAsync('host entry registers two Skills and a protected xQcify API rout
     assert.ok(definition.content.length > 200)
   }
   for (const cleanup of cleanups) cleanup()
+})
+
+await testAsync('host config API reads legacy defaults, validates edits, and updates Skill rank', async () => {
+  const harness = await createHostHarness({
+    defaultTier: 'steady',
+    defaultStt: false,
+    temperature: 0.2,
+    timeoutMs: 45000,
+    skillRank: 640,
+    provider: 'legacy',
+    model: 'legacy-m',
+  })
+  try {
+    const read = await invokeApi(harness.route, 'POST', '/xqcify/api/config', {})
+    assert.equal(read.status, 200)
+    assert.equal(read.data.ok, true)
+    assert.equal(read.data.updated, false)
+    assert.equal(read.data.settings.tier, 'steady')
+    assert.equal(read.data.settings.stt, false)
+    assert.equal(read.data.settings.temperature, 0.2)
+    assert.equal(read.data.settings.timeoutMs, 45000)
+    assert.equal(read.data.settings.skillRank, 640)
+    assert.equal(read.data.settings.provider, 'legacy')
+    assert.equal(read.data.settings.model, 'legacy-m')
+    assert.equal(read.data.defaults.temperature, 0.7)
+    assert.equal(read.data.limits.temperature.max, 2)
+    assert.equal(read.data.fields.length, settings.ADVANCED_FIELDS.length)
+    assert.equal(read.data.settingsVersion, settings.SETTINGS_VERSION)
+    assert.equal(read.data.configProvider, 'legacy')
+    assert.equal(read.data.configModel, 'legacy-m')
+
+    const initialSkills = await harness.provider.list({})
+    assert.equal(initialSkills.length, 2)
+    for (const item of initialSkills) assert.equal(item.rank, 640)
+
+    const update = await invokeApi(harness.route, 'POST', '/xqcify/api/config', {
+      settings: {
+        tier: 'live',
+        stt: true,
+        temperature: 0.15,
+        maxInputChars: 1234,
+        maxOutputTokensPlain: 512,
+        maxOutputTokensThinking: 2048,
+        minTimeoutMs: 5000,
+        maxTimeoutMs: 30000,
+        timeoutMs: 10000,
+        modelInfoTimeoutMs: 200,
+        modelInfoTtlMs: 1000,
+        minRetryMs: 0,
+        skillRank: 777,
+        provider: 'wb',
+        model: 'mock-model',
+      },
+    })
+    assert.equal(update.status, 200)
+    assert.equal(update.data.updated, true)
+    assert.equal(update.data.settings.temperature, 0.15)
+    assert.equal(update.data.settings.maxInputChars, 1234)
+    assert.equal(update.data.settings.maxOutputTokensPlain, 512)
+    assert.equal(update.data.settings.maxOutputTokensThinking, 2048)
+    assert.equal(update.data.settings.maxTimeoutMs, 30000)
+    assert.equal(update.data.settings.skillRank, 777)
+    assert.equal(update.data.settings.provider, 'wb')
+    assert.equal(update.data.settings.model, 'mock-model')
+    assert.equal(update.data.maxTokens, 512)
+
+    const updatedSkills = await harness.provider.list({})
+    for (const item of updatedSkills) assert.equal(item.rank, 777)
+    assert.ok(harness.invalidations.count >= 1, 'changing skillRank must invalidate the Skills catalog')
+
+    const invalid = await invokeApi(harness.route, 'POST', '/xqcify/api/config', {
+      settings: { temperature: 9 },
+    })
+    assert.equal(invalid.status, 400)
+    assert.equal(invalid.data.code, 'invalid_settings')
+    assert.equal(invalid.data.errors[0].field, 'temperature')
+    const afterInvalid = await invokeApi(harness.route, 'POST', '/xqcify/api/config', {})
+    assert.equal(afterInvalid.data.settings.temperature, 0.15)
+    assert.equal(afterInvalid.data.settings.skillRank, 777)
+
+    const notObject = await invokeApi(harness.route, 'POST', '/xqcify/api/config', { settings: [] })
+    assert.equal(notObject.status, 400)
+    assert.equal(notObject.data.code, 'invalid_settings')
+  } finally {
+    for (const cleanup of harness.cleanups) cleanup()
+  }
+})
+
+await testAsync('host AI rewrite consumes the latest validated settings snapshot immediately', async () => {
+  const captured = []
+  const llm = {
+    async resolveModelInfo() {
+      return { defaultMaxTokens: 8000, reasoning: { efforts: [{ id: 'off' }] } }
+    },
+    stream(options) {
+      captured.push(options)
+      return (async function* () {
+        yield { type: 'text-delta', text: 'Mock xQc rewrite' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
+    },
+  }
+  const harness = await createHostHarness({ provider: 'legacy', model: 'legacy-m' }, llm)
+  try {
+    const update = await invokeApi(harness.route, 'POST', '/xqcify/api/config', {
+      settings: {
+        provider: 'wb',
+        model: 'mock-model',
+        temperature: 0.15,
+        maxInputChars: 1234,
+        maxOutputTokensPlain: 512,
+        maxOutputTokensThinking: 2048,
+        minTimeoutMs: 5000,
+        maxTimeoutMs: 30000,
+        timeoutMs: 10000,
+        modelInfoTimeoutMs: 200,
+        modelInfoTtlMs: 1000,
+        minRetryMs: 0,
+      },
+    })
+    assert.equal(update.status, 200)
+
+    const rewritten = await invokeApi(harness.route, 'POST', '/xqcify/api/rewrite', {
+      text: '优化登录页，不要改接口。',
+      mode: 'llm',
+      requestId: 'req-settings-1',
+    })
+    assert.equal(rewritten.status, 200)
+    assert.equal(rewritten.data.ok, true)
+    assert.equal(rewritten.data.value.rewritten, 'Mock xQc rewrite')
+    assert.equal(rewritten.data.value.provider, 'wb')
+    assert.equal(rewritten.data.value.model, 'mock-model')
+    assert.equal(rewritten.data.value.maxTokens, 512)
+    assert.equal(captured.length, 1)
+    assert.equal(captured[0].temperature, 0.15)
+    assert.equal(captured[0].maxTokens, 512)
+    assert.equal(captured[0].provider, 'wb')
+    assert.equal(captured[0].model, 'mock-model')
+    assert.match(captured[0].messages[0].content[0].text, /优化登录页/)
+
+    const tooLong = await invokeApi(harness.route, 'POST', '/xqcify/api/rewrite', {
+      text: 'x'.repeat(1235),
+      mode: 'local',
+    })
+    assert.equal(tooLong.status, 400)
+    assert.equal(tooLong.data.code, 'too_long')
+    assert.match(tooLong.data.error.message, /1234/)
+    assert.equal(captured.length, 1, 'the too-long request must not reach the model')
+
+    const secondUpdate = await invokeApi(harness.route, 'POST', '/xqcify/api/config', {
+      settings: { temperature: 0.25 },
+    })
+    assert.equal(secondUpdate.status, 200)
+    const secondRewrite = await invokeApi(harness.route, 'POST', '/xqcify/api/rewrite', {
+      text: '优化登录页，不要改接口。',
+      mode: 'llm',
+      requestId: 'req-settings-2',
+    })
+    assert.equal(secondRewrite.status, 200)
+    assert.equal(captured.length, 2)
+    assert.equal(captured[1].temperature, 0.25)
+
+    const local = await invokeApi(harness.route, 'POST', '/xqcify/api/rewrite', {
+      text: '优化登录页，不要改接口。',
+      mode: 'local',
+      tier: 'steady',
+      stt: false,
+    })
+    assert.equal(local.status, 200)
+    assert.equal(local.data.value.mode, 'local')
+    assert.equal(local.data.value.tier, 'steady')
+    assert.equal(local.data.value.stt, false)
+    assert.equal(typeof local.data.value.rewritten, 'string')
+    assert.ok(local.data.value.rewritten.length > 0)
+  } finally {
+    for (const cleanup of harness.cleanups) cleanup()
+  }
+})
+
+await testAsync('host retry budget and minimum-retry threshold come from settings', async () => {
+  const info = { defaultMaxTokens: 8000, reasoning: { efforts: [{ id: 'off' }] } }
+  const baseSettings = {
+    provider: 'wb',
+    model: 'mock-model',
+    timeoutMs: 10000,
+    minTimeoutMs: 5000,
+    maxTimeoutMs: 30000,
+    maxOutputTokensPlain: 512,
+    maxOutputTokensThinking: 2048,
+    maxInputChars: 20000,
+    modelInfoTimeoutMs: 200,
+    modelInfoTtlMs: 1000,
+  }
+
+  const retryCaptured = []
+  const retryLlm = {
+    async resolveModelInfo() { return info },
+    stream(options) {
+      retryCaptured.push(options)
+      const call = retryCaptured.length
+      return (async function* () {
+        if (call === 1) {
+          yield { type: 'finish', reason: { kind: 'max-tokens' } }
+          return
+        }
+        yield { type: 'text-delta', text: 'Retried xQc rewrite' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
+    },
+  }
+  const retryHarness = await createHostHarness({ provider: 'legacy', model: 'legacy-m' }, retryLlm)
+  try {
+    const update = await invokeApi(retryHarness.route, 'POST', '/xqcify/api/config', {
+      settings: { ...baseSettings, minRetryMs: 0, temperature: 0.7 },
+    })
+    assert.equal(update.status, 200)
+    const rewritten = await invokeApi(retryHarness.route, 'POST', '/xqcify/api/rewrite', {
+      text: '优化登录页，不要改接口。',
+      mode: 'llm',
+      requestId: 'req-retry-1',
+    })
+    assert.equal(rewritten.status, 200)
+    assert.equal(rewritten.data.value.rewritten, 'Retried xQc rewrite')
+    assert.equal(rewritten.data.value.maxTokens, 2048)
+    assert.equal(retryCaptured.length, 2)
+    assert.equal(retryCaptured[0].maxTokens, 512)
+    assert.equal(retryCaptured[1].maxTokens, 2048)
+  } finally {
+    for (const cleanup of retryHarness.cleanups) cleanup()
+  }
+
+  const noRetryCaptured = []
+  const noRetryLlm = {
+    async resolveModelInfo() { return info },
+    stream(options) {
+      noRetryCaptured.push(options)
+      return (async function* () {
+        yield { type: 'finish', reason: { kind: 'max-tokens' } }
+      })()
+    },
+  }
+  const noRetryHarness = await createHostHarness({ provider: 'legacy', model: 'legacy-m' }, noRetryLlm)
+  try {
+    const update = await invokeApi(noRetryHarness.route, 'POST', '/xqcify/api/config', {
+      settings: { ...baseSettings, minRetryMs: 60000, temperature: 0.7 },
+    })
+    assert.equal(update.status, 200)
+    const truncated = await invokeApi(noRetryHarness.route, 'POST', '/xqcify/api/rewrite', {
+      text: '优化登录页，不要改接口。',
+      mode: 'llm',
+      requestId: 'req-retry-2',
+    })
+    assert.equal(truncated.status, 500)
+    assert.equal(truncated.data.code, 'truncated')
+    assert.equal(noRetryCaptured.length, 1, 'minRetryMs must suppress the retry when little time remains')
+    assert.equal(noRetryCaptured[0].maxTokens, 512)
+  } finally {
+    for (const cleanup of noRetryHarness.cleanups) cleanup()
+  }
 })
 
 console.log(`\n${passed} tests passed`)

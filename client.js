@@ -1,5 +1,6 @@
 /*
- * dsh-xqcify — generated browser half (src/client.js + vendor/xqcify-v2.js).
+ * dsh-xqcify — generated browser half
+ * (src/client.js + vendor/xqcify-v2.js + lib/settings-schema.cjs).
  * xQcify engine adapted from https://github.com/wishlessable/xQcify-for-Codex (v2.0.0).
  * Original engine Copyright (c) 2026 wishlessable and contributors, MIT License.
  * See vendor/xqcify-v2.js and THIRD_PARTY_NOTICES.md for the full notice.
@@ -1259,6 +1260,252 @@ SOFTWARE.
 })({}, xqcifyEngineModule);
 const xqcifyEngine = xqcifyEngineModule.exports;
 // --- end vendored engine ---
+    // --- shared settings schema (single source of truth for defaults, limits, validation) ---
+const xqcifySettingsSchemaModule = { exports: {} };
+((module, exports) => {
+'use strict'
+
+/**
+ * Single source of truth for every user-tunable xQcify setting.
+ *
+ * This module is intentionally dependency-free CommonJS so the Host entry can
+ * import it directly and `scripts/build.mjs` can embed the exact same code into
+ * the browser bundle. Defaults, bounds, normalization, validation and the
+ * advanced-field metadata therefore cannot drift between Host and client.
+ */
+
+const SETTINGS_VERSION = 2
+const TIER_VALUES = Object.freeze(['steady', 'live', 'rage128'])
+const LANG_VALUES = Object.freeze(['auto', 'zh', 'en'])
+
+const SETTINGS_DEFAULTS = Object.freeze({
+  enabled: true,
+  tier: 'live',
+  stt: true,
+  provider: '',
+  model: '',
+  lang: 'auto',
+  roleEnhance: true,
+  timeoutMs: 60000,
+  minTimeoutMs: 5000,
+  maxTimeoutMs: 300000,
+  temperature: 0.7,
+  maxInputChars: 20000,
+  maxOutputTokensPlain: 4096,
+  maxOutputTokensThinking: 32768,
+  modelInfoTimeoutMs: 1200,
+  modelInfoTtlMs: 300000,
+  minRetryMs: 2000,
+  skillRank: 550,
+})
+
+const SETTINGS_LIMITS = Object.freeze({
+  timeoutMs: Object.freeze({ min: 1000, max: 600000, step: 1000, integer: true }),
+  minTimeoutMs: Object.freeze({ min: 1000, max: 60000, step: 1000, integer: true }),
+  maxTimeoutMs: Object.freeze({ min: 5000, max: 600000, step: 1000, integer: true }),
+  temperature: Object.freeze({ min: 0, max: 2, step: 0.1, integer: false }),
+  maxInputChars: Object.freeze({ min: 1000, max: 200000, step: 1000, integer: true }),
+  maxOutputTokensPlain: Object.freeze({ min: 256, max: 32768, step: 256, integer: true }),
+  maxOutputTokensThinking: Object.freeze({ min: 1024, max: 131072, step: 1024, integer: true }),
+  modelInfoTimeoutMs: Object.freeze({ min: 100, max: 10000, step: 100, integer: true }),
+  modelInfoTtlMs: Object.freeze({ min: 0, max: 86400000, step: 1000, integer: true }),
+  minRetryMs: Object.freeze({ min: 0, max: 60000, step: 100, integer: true }),
+  skillRank: Object.freeze({ min: 0, max: 10000, step: 1, integer: true }),
+})
+
+/**
+ * Host-only numeric settings exposed by the Settings page. `scale` converts
+ * the stored unit (ms where applicable) to the friendlier display unit.
+ */
+const ADVANCED_FIELDS = Object.freeze([
+  Object.freeze({ key: 'temperature', unit: '', scale: 1 }),
+  Object.freeze({ key: 'maxInputChars', unit: 'chars', scale: 1 }),
+  Object.freeze({ key: 'maxOutputTokensPlain', unit: 'tokens', scale: 1 }),
+  Object.freeze({ key: 'maxOutputTokensThinking', unit: 'tokens', scale: 1 }),
+  Object.freeze({ key: 'minTimeoutMs', unit: 's', scale: 0.001 }),
+  Object.freeze({ key: 'maxTimeoutMs', unit: 's', scale: 0.001 }),
+  Object.freeze({ key: 'modelInfoTimeoutMs', unit: 'ms', scale: 1 }),
+  Object.freeze({ key: 'modelInfoTtlMs', unit: 's', scale: 0.001 }),
+  Object.freeze({ key: 'minRetryMs', unit: 'ms', scale: 1 }),
+  Object.freeze({ key: 'skillRank', unit: 'rank', scale: 1 }),
+])
+const ADVANCED_KEYS = Object.freeze(ADVANCED_FIELDS.map(field => field.key))
+
+const BOOLEAN_KEYS = Object.freeze(['enabled', 'stt', 'roleEnhance'])
+const STRING_KEYS = Object.freeze(['provider', 'model'])
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function toBoolean(value, fallback) {
+  if (typeof value === 'boolean') return value
+  if (value === 1 || value === 0) return value === 1
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase()
+    if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on') return true
+    if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off') return false
+  }
+  return fallback
+}
+
+function toText(value, fallback) {
+  return typeof value === 'string' ? value.trim() : fallback
+}
+
+function toNumber(value, fallback, limit) {
+  let number = typeof value === 'number' ? value : (typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN)
+  if (!Number.isFinite(number)) return fallback
+  if (limit.integer) number = Math.round(number)
+  else number = Math.round(number * 10000) / 10000
+  return Math.min(limit.max, Math.max(limit.min, number))
+}
+
+function baseValue(base, key) {
+  return base[key] === undefined ? SETTINGS_DEFAULTS[key] : base[key]
+}
+
+function normalizedNumber(source, base, key) {
+  const limit = SETTINGS_LIMITS[key]
+  const fallback = toNumber(baseValue(base, key), SETTINGS_DEFAULTS[key], limit)
+  return toNumber(source[key] === undefined ? baseValue(base, key) : source[key], fallback, limit)
+}
+
+/**
+ * Produce a complete, always-valid settings object. Missing or malformed fields
+ * fall back to `fallback` (then the schema defaults); numbers are clamped and
+ * cross-field invariants are repaired. Use `validateSettings` when a user edit
+ * must be rejected instead of silently repaired.
+ */
+function normalizeSettings(input, fallback = SETTINGS_DEFAULTS) {
+  const source = isRecord(input) ? input : {}
+  const base = isRecord(fallback) ? fallback : SETTINGS_DEFAULTS
+
+  const tierFallback = TIER_VALUES.includes(baseValue(base, 'tier')) ? baseValue(base, 'tier') : SETTINGS_DEFAULTS.tier
+  const rawTier = source.tier ?? source.defaultTier ?? tierFallback
+  const langFallback = LANG_VALUES.includes(baseValue(base, 'lang')) ? baseValue(base, 'lang') : SETTINGS_DEFAULTS.lang
+  const rawLang = source.lang ?? source.defaultLang ?? langFallback
+  const rawStt = source.stt ?? source.defaultStt ?? baseValue(base, 'stt')
+  const rawEnabled = source.enabled ?? source.toolbarEnabled ?? baseValue(base, 'enabled')
+
+  const settings = {
+    enabled: toBoolean(rawEnabled, toBoolean(baseValue(base, 'enabled'), SETTINGS_DEFAULTS.enabled)),
+    tier: TIER_VALUES.includes(rawTier) ? rawTier : tierFallback,
+    stt: toBoolean(rawStt, toBoolean(baseValue(base, 'stt'), SETTINGS_DEFAULTS.stt)),
+    provider: toText(source.provider === undefined ? baseValue(base, 'provider') : source.provider, toText(baseValue(base, 'provider'), '')),
+    model: toText(source.model === undefined ? baseValue(base, 'model') : source.model, toText(baseValue(base, 'model'), '')),
+    lang: LANG_VALUES.includes(rawLang) ? rawLang : langFallback,
+    roleEnhance: toBoolean(source.roleEnhance === undefined ? baseValue(base, 'roleEnhance') : source.roleEnhance,
+      toBoolean(baseValue(base, 'roleEnhance'), SETTINGS_DEFAULTS.roleEnhance)),
+  }
+
+  for (const key of Object.keys(SETTINGS_LIMITS)) settings[key] = normalizedNumber(source, base, key)
+
+  // Cross-field invariants: keep the thinking budget at least as large as the
+  // plain budget, keep both timeout bounds ordered, then fit the main timeout.
+  if (settings.maxOutputTokensThinking < settings.maxOutputTokensPlain) {
+    settings.maxOutputTokensThinking = settings.maxOutputTokensPlain
+  }
+  if (settings.maxTimeoutMs <= settings.minTimeoutMs) {
+    settings.maxTimeoutMs = Math.min(SETTINGS_LIMITS.maxTimeoutMs.max, settings.minTimeoutMs + 1000)
+    if (settings.maxTimeoutMs <= settings.minTimeoutMs) {
+      settings.minTimeoutMs = Math.max(SETTINGS_LIMITS.minTimeoutMs.min, settings.maxTimeoutMs - 1000)
+    }
+  }
+  settings.timeoutMs = Math.min(settings.maxTimeoutMs, Math.max(settings.minTimeoutMs, settings.timeoutMs))
+  return settings
+}
+
+function rangeText(limit) {
+  return `${limit.min}–${limit.max}`
+}
+
+/**
+ * Validate a partial or complete settings edit against the same schema used by
+ * `normalizeSettings`. Missing fields inherit `base`; relationships are checked
+ * against the merged values. Returns machine-readable errors for the UI.
+ */
+function validateSettings(input, base = SETTINGS_DEFAULTS) {
+  if (!isRecord(input)) {
+    return { ok: false, errors: [{ field: 'settings', code: 'not_object', message: 'Settings must be an object.' }] }
+  }
+  const safeBase = normalizeSettings(base)
+  const values = { ...safeBase, ...input }
+  const errors = []
+
+  for (const [key, limit] of Object.entries(SETTINGS_LIMITS)) {
+    if (!(key in input)) continue
+    const raw = input[key]
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      errors.push({ field: key, code: 'not_number', message: `${key} must be a finite number.` })
+      continue
+    }
+    if (limit.integer && !Number.isInteger(raw)) {
+      errors.push({ field: key, code: 'not_integer', message: `${key} must be an integer.` })
+    }
+    if (raw < limit.min || raw > limit.max) {
+      errors.push({ field: key, code: 'out_of_range', min: limit.min, max: limit.max, message: `${key} must be between ${rangeText(limit)}.` })
+    }
+  }
+
+  for (const key of BOOLEAN_KEYS) {
+    if (key in input && typeof input[key] !== 'boolean') {
+      errors.push({ field: key, code: 'invalid_boolean', message: `${key} must be true or false.` })
+    }
+  }
+  for (const key of STRING_KEYS) {
+    if (key in input && typeof input[key] !== 'string') {
+      errors.push({ field: key, code: 'invalid_string', message: `${key} must be a string.` })
+    }
+  }
+  if ('tier' in input && !TIER_VALUES.includes(input.tier)) {
+    errors.push({ field: 'tier', code: 'invalid_enum', message: `tier must be one of ${TIER_VALUES.join(', ')}.` })
+  }
+  if ('lang' in input && !LANG_VALUES.includes(input.lang)) {
+    errors.push({ field: 'lang', code: 'invalid_enum', message: `lang must be one of ${LANG_VALUES.join(', ')}.` })
+  }
+
+  if (typeof values.maxOutputTokensThinking === 'number' && typeof values.maxOutputTokensPlain === 'number'
+    && values.maxOutputTokensThinking < values.maxOutputTokensPlain) {
+    errors.push({
+      field: 'maxOutputTokensThinking',
+      code: 'must_be_gte_plain',
+      message: 'maxOutputTokensThinking must be at least maxOutputTokensPlain.',
+    })
+  }
+  if (typeof values.maxTimeoutMs === 'number' && typeof values.minTimeoutMs === 'number'
+    && values.maxTimeoutMs <= values.minTimeoutMs) {
+    errors.push({ field: 'maxTimeoutMs', code: 'must_exceed_min', message: 'maxTimeoutMs must be greater than minTimeoutMs.' })
+  }
+  if (typeof values.timeoutMs === 'number' && typeof values.minTimeoutMs === 'number' && typeof values.maxTimeoutMs === 'number'
+    && (values.timeoutMs < values.minTimeoutMs || values.timeoutMs > values.maxTimeoutMs)) {
+    errors.push({
+      field: 'timeoutMs',
+      code: 'out_of_dynamic_range',
+      min: values.minTimeoutMs,
+      max: values.maxTimeoutMs,
+      message: `timeoutMs must be between ${values.minTimeoutMs} and ${values.maxTimeoutMs}.`,
+    })
+  }
+
+  return { ok: errors.length === 0, errors }
+}
+
+module.exports = {
+  SETTINGS_VERSION,
+  SETTINGS_DEFAULTS,
+  SETTINGS_LIMITS,
+  ADVANCED_FIELDS,
+  ADVANCED_KEYS,
+  TIER_VALUES,
+  LANG_VALUES,
+  isRecord,
+  normalizeSettings,
+  validateSettings,
+}
+})(xqcifySettingsSchemaModule, xqcifySettingsSchemaModule.exports);
+const settingsSchema = xqcifySettingsSchemaModule.exports;
+// --- end shared settings schema ---
 
     const NS = 'dsh-xqcify'
     const PREFS_KEY = 'dsh-xqcify:prefs'
@@ -1266,24 +1513,13 @@ const xqcifyEngine = xqcifyEngineModule.exports;
     const PREFS_EVENT = 'dsh-xqcify:prefs-changed'
     const API_ROUTE = '/xqcify/api'
     const CONVERSATION_STORAGE_PREFIX = 'dsh.conversation.'
-    const TIER_ORDER = ['steady', 'live', 'rage128']
-    const LANG_ORDER = ['auto', 'zh', 'en']
+    const TIER_ORDER = settingsSchema.TIER_VALUES
+    const LANG_ORDER = settingsSchema.LANG_VALUES
     const BUSY_PHASES = ['submitting', 'adjudicating', 'sending']
     const ZERO_WIDTH_RE = /\u200B/g
     const PERSONA_PREFIX_RE = /^\s*\/xqc-persona(?:\s+|$)/
-    const HOST_TIMEOUT_FALLBACK_MS = 60000
-    const MIN_TIMEOUT_MS = 5000
-    const MAX_TIMEOUT_MS = 300000
-    const DEFAULT_PREFS = {
-      enabled: true,
-      tier: 'live',
-      stt: true,
-      provider: '',
-      model: '',
-      lang: 'auto',
-      roleEnhance: true,
-      timeoutMs: null,
-    }
+    const DEFAULT_PREFS = settingsSchema.SETTINGS_DEFAULTS
+    const ADVANCED_FIELDS = settingsSchema.ADVANCED_FIELDS
 
     const LOCALES = {
       zh: {
@@ -1329,7 +1565,7 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         'field.sttHint': '遇到匹配词时，补一段故意听错的语音识别梗。',
         'settings.nav': 'xQcify',
         'settings.title': 'xQcify 提示词套件',
-        'settings.desc': '配置快捷改写、AI 改写专用模型和内置 Skills。工具栏只保留动作按钮，配置都在这里。',
+        'settings.desc': '统一管理快捷改写、AI 改写、内置 Skills 与宿主调用参数。保存后立即生效；工具栏只保留动作按钮。',
         'settings.toolbarTitle': '输入框工具栏',
         'settings.enabled': '启用 xQcify 工具栏',
         'settings.enabledHint': '关闭后仅隐藏工具栏；两个内置 Skill 仍可在任意会话中通过斜杠命令使用。',
@@ -1358,19 +1594,58 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         'settings.defaultLang': 'AI 改写输出语言',
         'settings.defaultLangHint': '自动：跟随原提示词；中文/EN：强制主要语言。',
         'settings.timeoutTitle': 'AI 改写超时时间（秒）',
-        'settings.timeoutPlaceholder': '留空跟随宿主默认值',
-        'settings.timeoutHint': '默认 {seconds} 秒，允许范围 {min}–{max} 秒。',
+        'settings.timeoutPlaceholder': '60',
+        'settings.timeoutHint': '当前允许范围 {min}–{max} 秒，由下方「超时下限 / 超时上限」决定。',
         'settings.timeoutInvalid': '超时时间必须是大于 0 的数字。',
+        'settings.advancedTitle': '高级参数',
+        'settings.advancedDesc': '控制输入与输出预算、超时边界、模型信息缓存、截断重试和内置 Skill 排序；默认值适合大多数场景。',
+        'settings.advancedNote': '这些参数直接作用于宿主侧 AI 改写与内置 Skills，保存后立即生效，并与其他设置一起持久化。',
+        'settings.advanced.temperature.label': '温度',
+        'settings.advanced.temperature.hint': '0–2。越高越发散、越有戏；0 更克制。',
+        'settings.advanced.maxInputChars.label': '最大输入字符数',
+        'settings.advanced.maxInputChars.hint': '单次改写的输入上限；超出会直接拒绝请求。',
+        'settings.advanced.maxOutputTokensPlain.label': '普通模型输出预算',
+        'settings.advanced.maxOutputTokensPlain.hint': '普通模型输出预算；输出被截断时，会在剩余时间内升到思考预算重试一次。',
+        'settings.advanced.maxOutputTokensThinking.label': '思考模型输出预算',
+        'settings.advanced.maxOutputTokensThinking.hint': '思考模型输出预算；也是普通模型截断重试的上限。',
+        'settings.advanced.minTimeoutMs.label': '超时下限',
+        'settings.advanced.minTimeoutMs.hint': '主超时低于此值会被拒绝。',
+        'settings.advanced.maxTimeoutMs.label': '超时上限',
+        'settings.advanced.maxTimeoutMs.hint': '主超时高于此值会被拒绝。',
+        'settings.advanced.modelInfoTimeoutMs.label': '模型信息读取超时',
+        'settings.advanced.modelInfoTimeoutMs.hint': '读取不到模型信息就按普通模型处理。',
+        'settings.advanced.modelInfoTtlMs.label': '模型信息缓存 TTL',
+        'settings.advanced.modelInfoTtlMs.hint': '设为 0 表示每次都重新读取。',
+        'settings.advanced.minRetryMs.label': '截断重试最小剩余时间',
+        'settings.advanced.minRetryMs.hint': '剩余时间不足就不自动重试。',
+        'settings.advanced.skillRank.label': '内置 Skill 排序优先级',
+        'settings.advanced.skillRank.hint': '数值越大越靠前。',
+        'settings.defaultValue': '默认 {value}{unit}',
+        'settings.unit.chars': '字符',
+        'settings.unit.tokens': 'tokens',
+        'settings.unit.s': '秒',
+        'settings.unit.ms': '毫秒',
+        'settings.unit.rank': '优先级',
+        'settings.error.notNumber': '“{field}”必须是数字。',
+        'settings.error.notInteger': '“{field}”必须是整数。',
+        'settings.error.outOfRange': '“{field}”超出允许范围 {min}–{max}{unit}。',
+        'settings.error.invalid': '“{field}”的值无效。',
+        'settings.invalidSettings': '设置无效，请检查输入。',
+        'settings.tokenBudgetInvalid': '思考模型输出预算必须不小于普通模型输出预算。',
+        'settings.timeoutRangeInvalid': '超时上限必须大于超时下限。',
+        'settings.timeoutOutOfRange': '主超时必须位于当前超时下限与上限之间（{min}–{max} 秒）。',
         'settings.skillsTitle': '内置 Skills',
         'settings.skillsDesc': '插件通过 ctx.skills 自动注册以下 Skill，在任意会话中可通过斜杠命令唤起：',
         'settings.skillPersona': '/xqc-persona — 切换为 xQc 直播间技术督工角色对话 / Code Review / 评审',
         'settings.skillRewrite': '/xqc-prompt-rewrite — 蒸馏版 xQc 提示词改写（适合主会话或轻量只读子代理）',
         'settings.save': '保存设置',
-        'settings.saved': '已保存',
+        'settings.saving': '保存中…',
+        'settings.saved': '已保存并生效',
         'settings.saveFailed': '保存失败：浏览器本地存储不可用。',
-        'settings.storageHint': '设置保存在当前浏览器/桌面端本地存储中，重启或重装插件不会丢失。',
+        'settings.syncFailed': '已保存到本地，但同步到宿主失败：{message}',
+        'settings.storageHint': '设置保存在当前浏览器/桌面端本地存储的单一 settings 键中，加载时自动同步到宿主运行时；旧 dsh-xqc-suite 偏好会自动迁移。',
         'settings.close': '关闭',
-        'settings.note': '工具栏不再显示语气档、STT 或语言开关；这些配置只在本页修改。快捷改写完全本地运行；AI 改写给所选模型发送当前草稿。',
+        'settings.note': '所有可调参数（模型、语气、STT、语言、超时、生成预算、缓存与 Skill 优先级）都在本页修改；输入框工具栏只保留动作按钮。快捷改写完全本地运行；AI 改写给所选模型发送当前草稿。',
         'error.rewrite': '改写失败：{message}',
         'error.undo': '还原失败：{message}',
         'error.persona': '切换角色失败：{message}',
@@ -1421,7 +1696,7 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         'field.sttHint': 'When a matching term appears, add a misheard voice-to-text gag.',
         'settings.nav': 'xQcify',
         'settings.title': 'xQcify prompt suite',
-        'settings.desc': 'Configure quick rewriting, the dedicated AI rewrite model, and the built-in Skills. The toolbar contains actions only; configuration lives here.',
+        'settings.desc': 'One place for quick rewriting, AI rewriting, built-in Skills, and host-side call parameters. Changes apply on save; the toolbar keeps actions only.',
         'settings.toolbarTitle': 'Composer toolbar',
         'settings.enabled': 'Enable the xQcify toolbar',
         'settings.enabledHint': 'When disabled, only the toolbar is hidden; both built-in Skills remain available through slash commands in any session.',
@@ -1450,19 +1725,58 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         'settings.defaultLang': 'AI rewrite output language',
         'settings.defaultLangHint': 'Auto follows the original prompt; Chinese/EN forces the main language.',
         'settings.timeoutTitle': 'AI rewrite timeout (seconds)',
-        'settings.timeoutPlaceholder': 'Empty follows the host default',
-        'settings.timeoutHint': 'Default {seconds}s; allowed range {min}–{max}s.',
+        'settings.timeoutPlaceholder': '60',
+        'settings.timeoutHint': 'Current allowed range: {min}–{max}s, controlled by the lower and upper timeout bounds below.',
         'settings.timeoutInvalid': 'Timeout must be a number greater than 0.',
+        'settings.advancedTitle': 'Advanced parameters',
+        'settings.advancedDesc': 'Input and output budgets, timeout bounds, model-info caching, retry timing, and built-in Skill ordering. The defaults work for most setups.',
+        'settings.advancedNote': 'These values drive host-side AI rewriting and built-in Skills. They apply on save and persist together with the other settings.',
+        'settings.advanced.temperature.label': 'Temperature',
+        'settings.advanced.temperature.hint': '0–2. Higher is looser and more theatrical; 0 is restrained.',
+        'settings.advanced.maxInputChars.label': 'Maximum input characters',
+        'settings.advanced.maxInputChars.hint': 'Per-rewrite input limit; longer input is rejected.',
+        'settings.advanced.maxOutputTokensPlain.label': 'Plain-model output budget',
+        'settings.advanced.maxOutputTokensPlain.hint': 'Plain-model output budget. A truncated answer may retry once with the thinking budget while time remains.',
+        'settings.advanced.maxOutputTokensThinking.label': 'Thinking-model output budget',
+        'settings.advanced.maxOutputTokensThinking.hint': 'Thinking-model output budget; also the ceiling for a plain-model truncation retry.',
+        'settings.advanced.minTimeoutMs.label': 'Lower timeout bound',
+        'settings.advanced.minTimeoutMs.hint': 'A main timeout below this value is rejected.',
+        'settings.advanced.maxTimeoutMs.label': 'Upper timeout bound',
+        'settings.advanced.maxTimeoutMs.hint': 'A main timeout above this value is rejected.',
+        'settings.advanced.modelInfoTimeoutMs.label': 'Model-info lookup timeout',
+        'settings.advanced.modelInfoTimeoutMs.hint': 'If lookup misses this, the model is treated as plain.',
+        'settings.advanced.modelInfoTtlMs.label': 'Model-info cache TTL',
+        'settings.advanced.modelInfoTtlMs.hint': 'Set 0 to look up the model again every time.',
+        'settings.advanced.minRetryMs.label': 'Minimum remaining time for retry',
+        'settings.advanced.minRetryMs.hint': 'No automatic retry when less time remains.',
+        'settings.advanced.skillRank.label': 'Built-in Skill rank',
+        'settings.advanced.skillRank.hint': 'A higher value ranks earlier.',
+        'settings.defaultValue': 'Default {value}{unit}',
+        'settings.unit.chars': 'chars',
+        'settings.unit.tokens': 'tokens',
+        'settings.unit.s': 's',
+        'settings.unit.ms': 'ms',
+        'settings.unit.rank': 'rank',
+        'settings.error.notNumber': '“{field}” must be a number.',
+        'settings.error.notInteger': '“{field}” must be a whole number.',
+        'settings.error.outOfRange': '“{field}” must be between {min} and {max}{unit}.',
+        'settings.error.invalid': '“{field}” has an invalid value.',
+        'settings.invalidSettings': 'Some settings are invalid. Check the inputs.',
+        'settings.tokenBudgetInvalid': 'The thinking-model output budget must be at least the plain-model budget.',
+        'settings.timeoutRangeInvalid': 'The upper timeout bound must be greater than the lower bound.',
+        'settings.timeoutOutOfRange': 'The main timeout must fit the current bounds ({min}–{max}s).',
         'settings.skillsTitle': 'Built-in Skills',
         'settings.skillsDesc': 'Registered automatically via ctx.skills and invocable through slash commands in any session:',
         'settings.skillPersona': '/xqc-persona — Switch to the xQc livestream tech-lead persona for coding, Code Review, or QA',
         'settings.skillRewrite': '/xqc-prompt-rewrite — Distilled xQc prompt rewriter (for the main session or a lightweight read-only subagent)',
         'settings.save': 'Save settings',
-        'settings.saved': 'Saved',
+        'settings.saving': 'Saving…',
+        'settings.saved': 'Saved and applied',
         'settings.saveFailed': 'Could not save: browser local storage is unavailable.',
-        'settings.storageHint': 'Stored in local browser/desktop storage; persists across restarts and reinstalls.',
+        'settings.syncFailed': 'Saved locally, but syncing to the host failed: {message}',
+        'settings.storageHint': 'Stored under one settings key in browser/desktop local storage and synced to the host runtime on load; the legacy dsh-xqc-suite preferences migrate automatically.',
         'settings.close': 'Close',
-        'settings.note': 'The toolbar no longer shows energy, STT, or language switches; change those settings here. Quick rewrite runs entirely locally; AI rewrite sends the current draft to the selected model.',
+        'settings.note': 'Every tunable (model, energy, STT, language, timeout, generation budgets, caches, and Skill rank) is edited here; the toolbar keeps actions only. Quick rewrite runs entirely locally; AI rewrite sends the current draft to the selected model.',
         'error.rewrite': 'Could not rewrite the prompt: {message}',
         'error.undo': 'Could not restore: {message}',
         'error.persona': 'Could not toggle the persona: {message}',
@@ -1505,35 +1819,32 @@ const xqcifyEngine = xqcifyEngineModule.exports;
       return text
     }
 
-    function normalizePrefs(parsed) {
-      const source = parsed && typeof parsed === 'object' ? parsed : {}
-      const rawTier = source.tier ?? source.defaultTier
-      const rawStt = source.stt ?? source.defaultStt
-      const rawLang = source.lang ?? source.defaultLang
-      let timeoutMs = null
-      if (typeof source.timeoutMs === 'number' && Number.isFinite(source.timeoutMs) && source.timeoutMs > 0) {
-        timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(source.timeoutMs)))
-      }
-      return {
-        enabled: source.enabled !== false,
-        tier: TIER_ORDER.indexOf(rawTier) !== -1 ? rawTier : DEFAULT_PREFS.tier,
-        stt: typeof rawStt === 'boolean' ? rawStt : DEFAULT_PREFS.stt,
-        provider: typeof source.provider === 'string' ? source.provider.trim() : '',
-        model: typeof source.model === 'string' ? source.model.trim() : '',
-        lang: LANG_ORDER.indexOf(rawLang) !== -1 ? rawLang : DEFAULT_PREFS.lang,
-        roleEnhance: source.roleEnhance !== false,
-        timeoutMs,
+    function readRawStoredPrefs() {
+      try {
+        const raw = window.localStorage.getItem(PREFS_KEY) || window.localStorage.getItem(LEGACY_SUITE_PREFS_KEY)
+        if (!raw) return null
+        const parsed = JSON.parse(raw)
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+      } catch (_error) {
+        return null
       }
     }
 
-    function loadPrefs() {
+    function hasStoredPrefs() {
       try {
-        const raw = window.localStorage.getItem(PREFS_KEY) || window.localStorage.getItem(LEGACY_SUITE_PREFS_KEY)
-        if (!raw) return { ...DEFAULT_PREFS }
-        return normalizePrefs(JSON.parse(raw))
+        return Boolean(window.localStorage.getItem(PREFS_KEY) || window.localStorage.getItem(LEGACY_SUITE_PREFS_KEY))
       } catch (_error) {
-        return { ...DEFAULT_PREFS }
+        return false
       }
+    }
+
+    function normalizePrefs(parsed, base) {
+      return settingsSchema.normalizeSettings(parsed, base || DEFAULT_PREFS)
+    }
+
+    function loadPrefs(base) {
+      const raw = readRawStoredPrefs()
+      return raw ? normalizePrefs(raw, base || DEFAULT_PREFS) : normalizePrefs(base || DEFAULT_PREFS)
     }
 
     function savePrefs(prefs) {
@@ -1547,6 +1858,33 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         window.dispatchEvent(new Event(PREFS_EVENT))
       } catch (_error) { /* the value is saved even if no listener is available */ }
       return true
+    }
+
+    // Resolve the effective settings once per mounted surface: old local
+    // preferences win where present, while missing fields inherit the live host
+    // defaults (including legacy cordis.patch.yml values). The merged result is
+    // pushed back to the host so Skills, temperature, budgets and timeouts all
+    // use the same snapshot. Local-only preferences still work offline.
+    async function bootstrapPrefs() {
+      let hostSettings = null
+      try {
+        const { res, data } = await postApi('/config', {})
+        if (res.ok && data && data.ok === true && data.settings && typeof data.settings === 'object') {
+          hostSettings = normalizePrefs(data.settings)
+        }
+      } catch (_error) { /* host unavailable: local preferences still drive the toolbar */ }
+
+      const hadStored = hasStoredPrefs()
+      const merged = loadPrefs(hostSettings || DEFAULT_PREFS)
+      if (hostSettings && hadStored) {
+        try {
+          await postApi('/config', { settings: merged })
+          if (!window.localStorage.getItem(PREFS_KEY)) {
+            window.localStorage.setItem(PREFS_KEY, JSON.stringify(merged))
+          }
+        } catch (_error) { /* keep local prefs; save or next mount retries the host sync */ }
+      }
+      return merged
     }
 
     function cleanText(value) {
@@ -1701,7 +2039,17 @@ const xqcifyEngine = xqcifyEngineModule.exports;
       )))
     }
 
+    function formatDisplayNumber(value) {
+      const number = Number(value)
+      if (!Number.isFinite(number)) return ''
+      return String(Math.round(number * 10000) / 10000)
+    }
+
     function toSettingsForm(prefs) {
+      const advanced = {}
+      for (const field of ADVANCED_FIELDS) {
+        advanced[field.key] = formatDisplayNumber(Number(prefs[field.key]) * field.scale)
+      }
       return {
         enabled: prefs.enabled,
         custom: Boolean(prefs.model || prefs.provider),
@@ -1712,20 +2060,60 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         stt: prefs.stt,
         lang: prefs.lang,
         roleEnhance: prefs.roleEnhance,
-        timeoutSeconds: prefs.timeoutMs === null ? '' : String(Math.round(prefs.timeoutMs / 1000)),
+        timeoutSeconds: formatDisplayNumber(prefs.timeoutMs / 1000),
+        advanced,
       }
+    }
+
+    function validationErrorText(error) {
+      const key = error && error.field
+      const field = ADVANCED_FIELDS.find(item => item.key === key)
+      const label = field
+        ? t('settings.advanced.' + key + '.label')
+        : key === 'timeoutMs'
+          ? t('settings.timeoutTitle')
+          : String(key || 'settings')
+      if (!error || !error.code) return tf('settings.error.invalid', { field: label })
+      if (error.code === 'not_number') return tf('settings.error.notNumber', { field: label })
+      if (error.code === 'not_integer') return tf('settings.error.notInteger', { field: label })
+      if (error.code === 'out_of_range') {
+        const scale = key === 'timeoutMs' ? 0.001 : (field ? field.scale : 1)
+        const unit = key === 'timeoutMs' ? t('settings.unit.s') : (field && field.unit ? t('settings.unit.' + field.unit) : '')
+        return tf('settings.error.outOfRange', {
+          field: label,
+          min: formatDisplayNumber(error.min * scale),
+          max: formatDisplayNumber(error.max * scale),
+          unit: unit ? ' ' + unit : '',
+        })
+      }
+      if (error.code === 'must_be_gte_plain') return t('settings.tokenBudgetInvalid')
+      if (error.code === 'must_exceed_min') return t('settings.timeoutRangeInvalid')
+      if (error.code === 'out_of_dynamic_range') {
+        return tf('settings.timeoutOutOfRange', {
+          min: formatDisplayNumber(error.min / 1000),
+          max: formatDisplayNumber(error.max / 1000),
+        })
+      }
+      return tf('settings.error.invalid', { field: label })
     }
 
     function XQcifySettings(props) {
       const [form, setForm] = useState(() => toSettingsForm(loadPrefs()))
       const [saved, setSaved] = useState(false)
+      const [saving, setSaving] = useState(false)
       const [saveError, setSaveError] = useState(null)
       const [catalog, setCatalog] = useState({ state: 'loading', groups: [], failures: [] })
-      const [bounds, setBounds] = useState(null)
       const savedTimerRef = useRef(null)
 
       const patch = useCallback((next) => {
         setForm(prev => ({ ...prev, ...next }))
+        setSaved(false)
+        setSaveError(null)
+      }, [])
+
+      const patchAdvanced = useCallback((key, value) => {
+        setForm(prev => ({ ...prev, advanced: { ...prev.advanced, [key]: value } }))
+        setSaved(false)
         setSaveError(null)
       }, [])
 
@@ -1761,16 +2149,9 @@ const xqcifyEngine = xqcifyEngineModule.exports;
             if (alive) setCatalog({ state: 'failed', groups: [], failures: [] })
           })
 
-        postApi('/config', {})
-          .then(({ res, data }) => {
-            if (!alive || !res.ok || !data || data.ok !== true) return
-            setBounds({
-              host: typeof data.timeoutMs === 'number' ? data.timeoutMs : HOST_TIMEOUT_FALLBACK_MS,
-              min: typeof data.minTimeoutMs === 'number' ? data.minTimeoutMs : MIN_TIMEOUT_MS,
-              max: typeof data.maxTimeoutMs === 'number' ? data.maxTimeoutMs : MAX_TIMEOUT_MS,
-            })
-          })
-          .catch(() => { /* keep fallback bounds */ })
+        bootstrapPrefs()
+          .then(prefs => { if (alive) setForm(toSettingsForm(prefs)) })
+          .catch(() => { /* keep local defaults if the host cannot be reached */ })
 
         return () => { alive = false }
       }, [])
@@ -1821,27 +2202,13 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         }
       }, [patch])
 
-      const submit = useCallback(() => {
+      const submit = useCallback(async () => {
         if (modelMissing) {
           setSaveError(t('settings.modelRequired'))
           return
         }
 
-        let timeoutMs = null
-        if (form.timeoutSeconds !== '' && form.timeoutSeconds !== null) {
-          const seconds = Number(form.timeoutSeconds)
-          if (!Number.isFinite(seconds) || seconds <= 0) {
-            setSaveError(t('settings.timeoutInvalid'))
-            return
-          }
-          const lo = bounds ? bounds.min : MIN_TIMEOUT_MS
-          const hi = bounds ? bounds.max : MAX_TIMEOUT_MS
-          const clamped = Math.min(hi, Math.max(lo, Math.round(seconds * 1000)))
-          timeoutMs = clamped
-          setForm(prev => ({ ...prev, timeoutSeconds: String(Math.round(clamped / 1000)) }))
-        }
-
-        const next = {
+        const candidate = {
           enabled: form.enabled !== false,
           tier: form.tier,
           stt: form.stt !== false,
@@ -1849,19 +2216,55 @@ const xqcifyEngine = xqcifyEngineModule.exports;
           model: form.custom ? String(form.model || '').trim() : '',
           lang: form.lang,
           roleEnhance: form.roleEnhance !== false,
-          timeoutMs,
         }
+        const seconds = Number(form.timeoutSeconds)
+        if (form.timeoutSeconds === '' || form.timeoutSeconds === null || !Number.isFinite(seconds) || seconds <= 0) {
+          setSaveError(t('settings.timeoutInvalid'))
+          return
+        }
+        candidate.timeoutMs = Math.round(seconds * 1000)
+
+        for (const field of ADVANCED_FIELDS) {
+          const raw = form.advanced ? form.advanced[field.key] : undefined
+          const label = t('settings.advanced.' + field.key + '.label')
+          if (raw === '' || raw === null || raw === undefined || !Number.isFinite(Number(raw))) {
+            setSaveError(tf('settings.error.notNumber', { field: label }))
+            return
+          }
+          const limit = settingsSchema.SETTINGS_LIMITS[field.key]
+          const actual = Number(raw) / field.scale
+          candidate[field.key] = limit.integer ? Math.round(actual) : Math.round(actual * 10000) / 10000
+        }
+
+        const validation = settingsSchema.validateSettings(candidate)
+        if (!validation.ok) {
+          setSaveError(validationErrorText(validation.errors[0]))
+          return
+        }
+        const next = normalizePrefs(candidate)
 
         if (!savePrefs(next)) {
           setSaveError(t('settings.saveFailed'))
           return
         }
         setForm(toSettingsForm(next))
+        setSaved(false)
         setSaveError(null)
-        setSaved(true)
-        if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current)
-        savedTimerRef.current = window.setTimeout(() => setSaved(false), 1600)
-      }, [modelMissing, form, bounds])
+        setSaving(true)
+        try {
+          const { res, data } = await postApi('/config', { settings: next })
+          if (!res.ok || !data || data.ok !== true) {
+            throw new Error((data && data.error && data.error.message) || ('HTTP ' + res.status))
+          }
+          setSaved(true)
+          if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current)
+          savedTimerRef.current = window.setTimeout(() => setSaved(false), 1800)
+        } catch (error) {
+          setSaveError(tf('settings.syncFailed', { message: errorMessage(error) }))
+        } finally {
+          setSaving(false)
+        }
+      }, [modelMissing, form])
 
       const modelControls = []
       if (form.custom) {
@@ -1932,10 +2335,48 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         }
       }
 
+      const minTimeoutSeconds = Number(form.advanced && form.advanced.minTimeoutMs)
+      const maxTimeoutSeconds = Number(form.advanced && form.advanced.maxTimeoutMs)
+      const timeoutMin = Number.isFinite(minTimeoutSeconds) && minTimeoutSeconds > 0
+        ? minTimeoutSeconds
+        : DEFAULT_PREFS.minTimeoutMs / 1000
+      const timeoutMax = Number.isFinite(maxTimeoutSeconds) && maxTimeoutSeconds > 0
+        ? maxTimeoutSeconds
+        : DEFAULT_PREFS.maxTimeoutMs / 1000
       const timeoutHint = tf('settings.timeoutHint', {
-        seconds: Math.round((bounds ? bounds.host : HOST_TIMEOUT_FALLBACK_MS) / 1000),
-        min: Math.round((bounds ? bounds.min : MIN_TIMEOUT_MS) / 1000),
-        max: Math.round((bounds ? bounds.max : MAX_TIMEOUT_MS) / 1000),
+        min: formatDisplayNumber(timeoutMin),
+        max: formatDisplayNumber(timeoutMax),
+      })
+      const advancedControls = ADVANCED_FIELDS.map(field => {
+        const limit = settingsSchema.SETTINGS_LIMITS[field.key]
+        const unit = field.unit ? t('settings.unit.' + field.unit) : ''
+        return h('div', { key: field.key, className: 'dsh-xq-advanced-field' },
+          h('label', {
+            className: 'dsh-xq-label',
+            htmlFor: 'dsh-xq-' + field.key,
+          }, t('settings.advanced.' + field.key + '.label')),
+          h('div', { className: 'dsh-xq-advanced-input-row' },
+            h('input', {
+              id: 'dsh-xq-' + field.key,
+              className: 'dsh-xq-input dsh-xq-advanced-input',
+              type: 'number',
+              min: formatDisplayNumber(limit.min * field.scale),
+              max: formatDisplayNumber(limit.max * field.scale),
+              step: formatDisplayNumber(limit.step * field.scale),
+              value: form.advanced[field.key],
+              onChange: event => patchAdvanced(field.key, event.target.value),
+            }),
+            unit ? h('span', { className: 'dsh-xq-unit' }, unit) : null,
+          ),
+          h('p', { className: 'dsh-xq-hint' },
+            t('settings.advanced.' + field.key + '.hint'),
+            ' · ',
+            tf('settings.defaultValue', {
+              value: formatDisplayNumber(DEFAULT_PREFS[field.key] * field.scale),
+              unit: unit ? ' ' + unit : '',
+            }),
+          ),
+        )
       })
 
       return h('div', { className: 'dsh-xq-settings', 'data-dsh-xqcify': 'settings' },
@@ -2034,15 +2475,24 @@ const xqcifyEngine = xqcifyEngineModule.exports;
               id: 'dsh-xq-timeout',
               className: 'dsh-xq-input dsh-xq-timeout',
               type: 'number',
-              min: Math.round((bounds ? bounds.min : MIN_TIMEOUT_MS) / 1000),
-              max: Math.round((bounds ? bounds.max : MAX_TIMEOUT_MS) / 1000),
-              step: 1,
+              min: formatDisplayNumber(timeoutMin),
+              max: formatDisplayNumber(timeoutMax),
+              step: 0.5,
               placeholder: t('settings.timeoutPlaceholder'),
               value: form.timeoutSeconds,
               onChange: event => patch({ timeoutSeconds: event.target.value }),
             }),
             h('p', { className: 'dsh-xq-hint' }, timeoutHint),
           ),
+        ),
+
+        h('section', { className: 'dsh-xq-section', 'data-dsh-xqcify': 'advanced-settings' },
+          h('div', { className: 'dsh-xq-section-head' },
+            h('div', { className: 'dsh-xq-label' }, t('settings.advancedTitle')),
+            h('div', { className: 'dsh-xq-hint' }, t('settings.advancedDesc')),
+          ),
+          h('div', { className: 'dsh-xq-advanced-grid' }, advancedControls),
+          h('p', { className: 'dsh-xq-hint' }, t('settings.advancedNote')),
         ),
 
         h('section', { className: 'dsh-xq-section' },
@@ -2059,7 +2509,12 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         h('p', { className: 'dsh-xq-settings-note' }, t('settings.note')),
 
         h('div', { className: 'dsh-xq-settings-actions' },
-          h('button', { type: 'button', className: 'dsh-xq-save', disabled: modelMissing, onClick: submit }, t('settings.save')),
+          h('button', {
+            type: 'button',
+            className: 'dsh-xq-save',
+            disabled: modelMissing || saving,
+            onClick: submit,
+          }, saving ? t('settings.saving') : t('settings.save')),
           saved ? h('span', { className: 'dsh-xq-saved', role: 'status' }, t('settings.saved')) : null,
           saveError ? h('span', { className: 'dsh-xq-error-text', role: 'alert' }, saveError) : null,
           props && typeof props.close === 'function'
@@ -2172,6 +2627,14 @@ const xqcifyEngine = xqcifyEngineModule.exports;
           window.removeEventListener(PREFS_EVENT, refresh)
           window.removeEventListener('storage', refresh)
         }
+      }, [])
+
+      useEffect(() => {
+        let alive = true
+        bootstrapPrefs()
+          .then(next => { if (alive) setPrefs(next) })
+          .catch(() => { /* local preferences remain usable */ })
+        return () => { alive = false }
       }, [])
 
       useEffect(() => {
@@ -2556,7 +3019,7 @@ const xqcifyEngine = xqcifyEngineModule.exports;
 .dsh-xq-action-primary:hover:not(:disabled){background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base)}
 .dsh-xq-action-active{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);box-shadow:inset 0 0 0 1px var(--dsw-alias-brand-primary)}
 .dsh-xq-action:disabled{opacity:.45;cursor:not-allowed}
-.dsh-xq-action:focus-visible,.dsh-xq-tier:focus-visible,.dsh-xq-switch:focus-visible,.dsh-xq-save:focus-visible,.dsh-xq-link-button:focus-visible,.dsh-xq-dialog-close:focus-visible,.dsh-xq-dialog-cancel:focus-visible,.dsh-xq-dialog-replace:focus-visible,.dsh-xq-fallback:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+    .dsh-xq-action:focus-visible,.dsh-xq-tier:focus-visible,.dsh-xq-switch:focus-visible,.dsh-xq-input:focus-visible,.dsh-xq-select:focus-visible,.dsh-xq-save:focus-visible,.dsh-xq-link-button:focus-visible,.dsh-xq-dialog-close:focus-visible,.dsh-xq-dialog-cancel:focus-visible,.dsh-xq-dialog-replace:focus-visible,.dsh-xq-fallback:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .dsh-xq-notice{font-size:12px;line-height:18px;color:var(--dsh-xq-muted)}
 .dsh-xq-error{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:var(--dsw-alias-bg-layer-1);font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary)}
 .dsh-xq-fallback{padding:2px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:transparent;font:inherit;font-size:11.5px;color:var(--dsw-alias-label-primary);cursor:pointer}
@@ -2609,8 +3072,13 @@ const xqcifyEngine = xqcifyEngineModule.exports;
 .dsh-xq-select{width:100%;max-width:400px}
 .dsh-xq-input{width:100%}
 .dsh-xq-input-row{display:flex;flex-wrap:wrap;gap:8px}
-.dsh-xq-input-row .dsh-xq-input{flex:1 1 220px;min-width:0}
-.dsh-xq-timeout{width:140px}
+    .dsh-xq-input-row .dsh-xq-input{flex:1 1 220px;min-width:0}
+    .dsh-xq-timeout{width:140px}
+    .dsh-xq-advanced-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px}
+    .dsh-xq-advanced-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+    .dsh-xq-advanced-input-row{display:flex;align-items:center;gap:6px;min-width:0}
+    .dsh-xq-advanced-input{flex:1 1 auto;width:auto;min-width:0}
+    .dsh-xq-unit{flex:none;font-size:11.5px;line-height:18px;color:var(--dsh-xq-muted)}
 .dsh-xq-link-button{padding:2px 0;border:0;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;text-decoration:underline;cursor:pointer}
 .dsh-xq-skill-list{margin:0;padding-left:18px;color:var(--dsh-xq-muted);font-size:12px;line-height:18px}
 .dsh-xq-settings-note{margin:0;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--dsw-alias-state-warn-primary);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px}
@@ -2621,7 +3089,7 @@ const xqcifyEngine = xqcifyEngineModule.exports;
 .dsh-xq-error-text{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary);border-left:3px solid var(--dsw-alias-state-error-primary);padding-left:8px}
 .dsh-xq-settings-footer{display:flex;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;line-height:16px;color:var(--dsh-xq-muted)}
 @media (max-width:720px){.dsh-xq-dialog-columns{flex-direction:column;overflow:auto}.dsh-xq-dialog-col{flex:none}.dsh-xq-dialog-col + .dsh-xq-dialog-col{border-left:0;border-top:1px solid var(--dsw-alias-border-l1)}.dsh-xq-pre{max-height:28vh}}
-@media (max-width:640px){.dsh-xq-segment{grid-template-columns:1fr}.dsh-xq-tier{flex-direction:row;align-items:baseline;gap:8px}}
+    @media (max-width:640px){.dsh-xq-segment,.dsh-xq-advanced-grid{grid-template-columns:1fr}.dsh-xq-tier{flex-direction:row;align-items:baseline;gap:8px}}
 @media (prefers-reduced-motion:reduce){.dsh-xq-action,.dsh-xq-tier,.dsh-xq-switch,.dsh-xq-knob{transition:none}}
 `
 
