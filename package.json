@@ -1,0 +1,67 @@
+{
+  "name": "dsh-xqcify",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Adds an xQcify button to the DeepSeek Harness composer for locally rewriting a prompt with the xQcify v2.0.0 rule engine.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "src",
+    "scripts",
+    "vendor",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs",
+    "check": "node scripts/build.mjs --check && node scripts/test.mjs"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "prompt",
+    "xqcify",
+    "prompt-rewriter",
+    "composer"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/kamuhds/dsh-xqcify#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kamuhds/dsh-xqcify.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kamuhds/dsh-xqcify/issues"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

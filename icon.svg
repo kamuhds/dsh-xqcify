@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="xQcify prompt rewriter">
+  <defs>
+    <linearGradient id="xqcify-bubble" x1="7" y1="5" x2="29" y2="31" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#35A7B8"/>
+      <stop offset="1" stop-color="#2868B8"/>
+    </linearGradient>
+  </defs>
+  <path d="M9 5.5h18A4.5 4.5 0 0 1 31.5 10v11A4.5 4.5 0 0 1 27 25.5h-8.2L11.5 31v-5.5H9A4.5 4.5 0 0 1 4.5 21V10A4.5 4.5 0 0 1 9 5.5Z" fill="url(#xqcify-bubble)"/>
+  <path d="M20.7 9.3 13.7 18h5.3l-1.9 8.3 7.9-10.3h-5.5l1.2-6.7Z" fill="#fff"/>
+</svg>
