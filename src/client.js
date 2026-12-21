@@ -26,15 +26,20 @@ window.__ModuleLoader__.load({
       zh: {
         'button.label': 'xQcify 提示词工具',
         'btn.quick': '⚡ 快捷改写',
-        'btn.quickTitle': '用 xQcify 改写当前提示词（{tier} · {stt}）',
+        'btn.quickTitle': '⚡ 快捷改写：用本地规则直接改写当前草稿，不调用模型、不消耗额度；会直接覆盖草稿，可用「还原原文」撤回（{tier} · {stt}）。',
         'btn.llm': '✨ AI 改写',
         'btn.cancel': '⏳ 取消改写',
         'btn.restore': '↩ 还原原文',
         'btn.fallback': '改用快捷改写',
         'btn.persona': '🎭 xQc 角色',
         'btn.personaActive': '🎭 角色已启用',
-        'btn.llmTitle': '用模型按 xQc 规则改写：{model}',
-        'btn.llmTitleDefault': '使用当前会话的模型按 xQc 规则改写（可在设置中指定专用模型）',
+        'btn.personaTitle': '🎭 xQc 角色：在草稿前切换 /xqc-persona 前缀；发送后会切换成高能量直播间技术督工的角色回答。',
+        'btn.llmTitle': '✨ AI 改写：把当前草稿发给 {model}，先生成预览；点「替换到输入框」才会覆盖草稿，会消耗模型额度。',
+        'btn.llmTitleDefault': '✨ AI 改写：把当前草稿发给当前会话所选模型，先生成预览；点「替换到输入框」才会覆盖草稿，会消耗模型额度。',
+        'btn.cancelTitle': '⏳ 取消改写：取消正在进行的 AI 改写请求，不替换草稿。',
+        'btn.restoreTitle': '↩ 还原原文：把草稿恢复为上一次改写前的原文；只保留最近一次，手动编辑或新增引用后失效。',
+        'btn.fallbackTitle': '改用快捷改写：AI 改写失败时改用本地规则直接改写当前草稿，不调用模型。',
+        'btn.pendingReason': 'AI 改写进行中，完成或取消后再用这个按钮。',
         'btn.busy': '输入框正忙，等当前提交完成后再试。',
         'btn.protected': '当前草稿含引用块、@ 引用、附件或命令，或无法核对结构；xQcify 不会直接改写。',
         'btn.empty': '先输入提示词，再点这里改写。',
@@ -45,10 +50,17 @@ window.__ModuleLoader__.load({
         'dialog.original': '原文',
         'dialog.rewritten': '改写后',
         'dialog.replace': '替换到输入框',
+        'dialog.replaceTitle': '替换到输入框：把预览中的改写结果写入当前草稿；替换后可用「还原原文」撤回。',
         'dialog.reroll': '重新生成',
+        'dialog.rerollTitle': '重新生成：让模型再生成一版预览，不会改动当前草稿。',
         'dialog.close': '关闭',
+        'dialog.closeTitle': '关闭预览：不修改当前草稿。',
         'dialog.pending': '正在生成…',
         'dialog.error': '改写失败：{message}',
+        'toolbar.legend': '⚡ 本地直接改写 · ✨ AI 改写（先预览） · 🎭 切换角色前缀',
+        'toolbar.legendRestore': ' · ↩ 撤回上次改写',
+        'toolbar.legendTip': ' · 悬停按钮看说明',
+        'toolbar.legendPending': '✨ AI 正在生成，点「取消改写」可中止本次请求',
         'tier.steady.label': 'Steady',
         'tier.steady.desc': '克制、直接，少整活。',
         'tier.live.label': 'Live',
@@ -140,12 +152,14 @@ window.__ModuleLoader__.load({
         'settings.skillPersona': '/xqc-persona — 切换为 xQc 直播间技术督工角色对话 / Code Review / 评审',
         'settings.skillRewrite': '/xqc-prompt-rewrite — 蒸馏版 xQc 提示词改写（适合主会话或轻量只读子代理）',
         'settings.save': '保存设置',
+        'settings.saveTitle': '保存并应用所有 xQcify 设置；AI 改写与内置 Skills 会立即使用新配置。',
         'settings.saving': '保存中…',
         'settings.saved': '已保存并生效',
         'settings.saveFailed': '保存失败：浏览器本地存储不可用。',
         'settings.syncFailed': '已保存到本地，但同步到宿主失败：{message}',
         'settings.storageHint': '设置保存在当前浏览器/桌面端本地存储的单一 settings 键中，加载时自动同步到宿主运行时；旧 dsh-xqc-suite 偏好会自动迁移。',
         'settings.close': '关闭',
+        'settings.closeTitle': '关闭设置页；未点击「保存设置」的修改不会生效。',
         'settings.note': '所有可调参数（模型、语气、STT、语言、超时、生成预算、缓存与 Skill 优先级）都在本页修改；输入框工具栏只保留动作按钮。快捷改写完全本地运行；AI 改写优先用专用模型，未指定时跟随当前会话模型，并把当前草稿发送给它。',
         'error.rewrite': '改写失败：{message}',
         'error.undo': '还原失败：{message}',
@@ -157,15 +171,20 @@ window.__ModuleLoader__.load({
       en: {
         'button.label': 'xQcify prompt tools',
         'btn.quick': '⚡ Quick xQcify',
-        'btn.quickTitle': 'Rewrite the current prompt with xQcify ({tier} · {stt})',
+        'btn.quickTitle': '⚡ Quick xQcify: rewrites the current draft locally with built-in rules — no model call, no quota. It replaces the draft immediately; use Restore to undo ({tier} · {stt}).',
         'btn.llm': '✨ AI rewrite',
         'btn.cancel': '⏳ Cancel',
         'btn.restore': '↩ Restore',
         'btn.fallback': 'Use Quick xQcify',
         'btn.persona': '🎭 xQc persona',
         'btn.personaActive': '🎭 Persona on',
-        'btn.llmTitle': 'Rewrite with xQc rules via: {model}',
-        'btn.llmTitleDefault': 'Rewrite with xQc rules via the active session model (pin a model in Settings)',
+        'btn.personaTitle': '🎭 xQc persona: toggles the /xqc-persona prefix. When sent, the reply switches to the high-energy livestream tech-lead persona.',
+        'btn.llmTitle': '✨ AI rewrite: sends the current draft to {model} and opens a preview. The draft changes only after you click Replace draft; this uses model quota.',
+        'btn.llmTitleDefault': '✨ AI rewrite: sends the current draft to the active session model and opens a preview. The draft changes only after you click Replace draft; this uses model quota.',
+        'btn.cancelTitle': '⏳ Cancel: cancels the AI rewrite request in progress without changing the draft.',
+        'btn.restoreTitle': '↩ Restore: returns the draft to the text before the last rewrite. Only the latest baseline is kept; manual edits or new references invalidate it.',
+        'btn.fallbackTitle': 'Use Quick xQcify: when AI rewrite fails, falls back to the local rule engine without a model call.',
+        'btn.pendingReason': 'An AI rewrite is in progress; wait for it to finish or cancel it before using this button.',
         'btn.busy': 'The composer is busy. Wait for the current submission to finish.',
         'btn.protected': 'This draft contains a quote, reference chip, attachment, or command, or its plain-text state could not be verified; xQcify will not rewrite it in place.',
         'btn.empty': 'Write a prompt first, then click here to rewrite it.',
@@ -176,10 +195,17 @@ window.__ModuleLoader__.load({
         'dialog.original': 'Original',
         'dialog.rewritten': 'Rewritten',
         'dialog.replace': 'Replace draft',
+        'dialog.replaceTitle': 'Replace draft: writes the previewed rewrite into the current draft. You can undo it with Restore.',
         'dialog.reroll': 'Regenerate',
+        'dialog.rerollTitle': 'Regenerate: asks the model for another preview without changing the draft.',
         'dialog.close': 'Close',
+        'dialog.closeTitle': 'Close preview without changing the draft.',
         'dialog.pending': 'Generating…',
         'dialog.error': 'Rewrite failed: {message}',
+        'toolbar.legend': '⚡ Local rewrite · ✨ AI rewrite (preview first) · 🎭 Toggle persona prefix',
+        'toolbar.legendRestore': ' · ↩ Undo last rewrite',
+        'toolbar.legendTip': ' · Hover a button for details',
+        'toolbar.legendPending': '✨ AI is generating — click Cancel to stop this request',
         'tier.steady.label': 'Steady',
         'tier.steady.desc': 'Calm, direct, minimal chaos.',
         'tier.live.label': 'Live',
@@ -271,12 +297,14 @@ window.__ModuleLoader__.load({
         'settings.skillPersona': '/xqc-persona — Switch to the xQc livestream tech-lead persona for coding, Code Review, or QA',
         'settings.skillRewrite': '/xqc-prompt-rewrite — Distilled xQc prompt rewriter (for the main session or a lightweight read-only subagent)',
         'settings.save': 'Save settings',
+        'settings.saveTitle': 'Save and apply all xQcify settings; AI rewrite and the built-in Skills use them immediately.',
         'settings.saving': 'Saving…',
         'settings.saved': 'Saved and applied',
         'settings.saveFailed': 'Could not save: browser local storage is unavailable.',
         'settings.syncFailed': 'Saved locally, but syncing to the host failed: {message}',
         'settings.storageHint': 'Stored under one settings key in browser/desktop local storage and synced to the host runtime on load; the legacy dsh-xqc-suite preferences migrate automatically.',
         'settings.close': 'Close',
+        'settings.closeTitle': 'Close Settings without saving changes.',
         'settings.note': 'Every tunable (model, energy, STT, language, timeout, generation budgets, caches, and Skill rank) is edited here; the toolbar keeps actions only. Quick rewrite runs entirely locally; AI rewrite uses the pinned model, or the active session model when no model is pinned, and sends the current draft to it.',
         'error.rewrite': 'Could not rewrite the prompt: {message}',
         'error.undo': 'Could not restore: {message}',
@@ -1015,11 +1043,17 @@ window.__ModuleLoader__.load({
             className: 'dsh-xq-save',
             disabled: modelMissing || saving,
             onClick: submit,
+            title: t('settings.saveTitle'),
           }, saving ? t('settings.saving') : t('settings.save')),
           saved ? h('span', { className: 'dsh-xq-saved', role: 'status' }, t('settings.saved')) : null,
           saveError ? h('span', { className: 'dsh-xq-error-text', role: 'alert' }, saveError) : null,
           props && typeof props.close === 'function'
-            ? h('button', { type: 'button', className: 'dsh-xq-link-button', onClick: props.close }, t('settings.close'))
+            ? h('button', {
+              type: 'button',
+              className: 'dsh-xq-link-button',
+              onClick: props.close,
+              title: t('settings.closeTitle'),
+            }, t('settings.close'))
             : null,
         ),
 
@@ -1184,14 +1218,21 @@ window.__ModuleLoader__.load({
             ? t('btn.empty')
             : ''
 
-      const quickTitle = stateReason || tf('btn.quickTitle', {
+      const quickTip = tf('btn.quickTitle', {
         tier: t('tier.' + prefs.tier + '.label'),
         stt: prefs.stt ? t('badge.sttOn') : t('badge.sttOff'),
-      })
-      const llmModelTitle = prefs.model
+      }) + (pendingLlm ? ' ' + t('btn.pendingReason') : stateReason ? ' ' + stateReason : '')
+      const llmModelTip = prefs.model
         ? tf('btn.llmTitle', { model: (prefs.provider ? prefs.provider + ' / ' : '') + prefs.model })
         : t('btn.llmTitleDefault')
-      const aiTitle = stateReason || llmModelTitle
+      const aiTip = pendingLlm
+        ? t('btn.cancelTitle')
+        : llmModelTip + (stateReason ? ' ' + stateReason : '')
+      const personaTip = t('btn.personaTitle') + (writeBlocked && stateReason ? ' ' + stateReason : '')
+      const restoreTip = t('btn.restoreTitle') + (writeBlocked && stateReason ? ' ' + stateReason : '')
+      const toolbarLegend = pendingLlm
+        ? t('toolbar.legendPending')
+        : t('toolbar.legend') + (undoActive ? t('toolbar.legendRestore') : '') + t('toolbar.legendTip')
 
       const runLocal = useCallback(() => {
         if (writeBlocked) return
@@ -1419,7 +1460,7 @@ window.__ModuleLoader__.load({
           className: 'dsh-xq-dialog-close',
           onClick: closePreview,
           'aria-label': t('dialog.close'),
-          title: t('dialog.close'),
+          title: t('dialog.closeTitle'),
         }, h(CloseGlyph, { size: 14 })),
       ),
       h('div', { className: 'dsh-xq-dialog-columns' },
@@ -1440,6 +1481,8 @@ window.__ModuleLoader__.load({
           className: 'dsh-xq-fallback',
           disabled: quickDisabled,
           onClick: runLocal,
+          title: t('btn.fallbackTitle'),
+          'aria-label': t('btn.fallbackTitle'),
         }, t('btn.fallback')) : null,
       ) : null,
       h('div', { className: 'dsh-xq-dialog-footer' },
@@ -1448,6 +1491,8 @@ window.__ModuleLoader__.load({
           className: 'dsh-xq-dialog-cancel',
           disabled: !pendingLlm && writeBlocked,
           onClick: reroll,
+          title: pendingLlm ? t('btn.cancelTitle') : t('dialog.rerollTitle'),
+          'aria-label': pendingLlm ? t('btn.cancel') : t('dialog.reroll'),
         }, pendingLlm ? t('btn.cancel') : t('dialog.reroll')),
         h('button', {
           ref: replaceRef,
@@ -1455,8 +1500,14 @@ window.__ModuleLoader__.load({
           className: 'dsh-xq-dialog-replace',
           disabled: pendingLlm || writeBlocked || preview.sessionId !== props.sessionId || text !== preview.baseRaw,
           onClick: handleReplace,
+          title: t('dialog.replaceTitle'),
         }, t('dialog.replace')),
-        h('button', { type: 'button', className: 'dsh-xq-dialog-cancel', onClick: closePreview }, t('dialog.close')),
+        h('button', {
+          type: 'button',
+          className: 'dsh-xq-dialog-cancel',
+          onClick: closePreview,
+          title: t('dialog.closeTitle'),
+        }, t('dialog.close')),
       ))) : null
 
       return h(React.Fragment, null,
@@ -1465,24 +1516,24 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'dsh-xq-action dsh-xq-action-primary',
-              title: quickTitle,
-              'aria-label': quickTitle,
+              title: quickTip,
+              'aria-label': quickTip,
               disabled: quickDisabled,
               onClick: runLocal,
             }, t('btn.quick')),
             h('button', {
               type: 'button',
               className: 'dsh-xq-action' + (pendingLlm ? ' dsh-xq-action-active' : ''),
-              title: aiTitle,
-              'aria-label': aiTitle,
+              title: aiTip,
+              'aria-label': aiTip,
               disabled: pendingLlm ? false : aiDisabled,
               onClick: runLlm,
             }, pendingLlm ? t('btn.cancel') : t('btn.llm')),
             h('button', {
               type: 'button',
               className: 'dsh-xq-action' + (personaActive ? ' dsh-xq-action-active' : ''),
-              title: t('btn.persona'),
-              'aria-label': t('btn.persona'),
+              title: personaTip,
+              'aria-label': personaTip,
               'aria-pressed': personaActive,
               disabled: writeBlocked,
               onClick: togglePersona,
@@ -1490,8 +1541,8 @@ window.__ModuleLoader__.load({
             undoActive ? h('button', {
               type: 'button',
               className: 'dsh-xq-action',
-              title: t('btn.restore'),
-              'aria-label': t('btn.restore'),
+              title: restoreTip,
+              'aria-label': restoreTip,
               disabled: restoreDisabled,
               onClick: handleRestore,
             }, t('btn.restore')) : null,
@@ -1503,9 +1554,12 @@ window.__ModuleLoader__.load({
                 className: 'dsh-xq-fallback',
                 disabled: quickDisabled,
                 onClick: runLocal,
+                title: t('btn.fallbackTitle'),
+                'aria-label': t('btn.fallbackTitle'),
               }, t('btn.fallback')) : null,
             ) : null,
           ),
+          h('div', { className: 'dsh-xq-dock-legend' }, toolbarLegend),
         ),
         dialogNode ? (Portal ? h(Portal, null, dialogNode) : dialogNode) : null,
       )
@@ -1515,6 +1569,7 @@ window.__ModuleLoader__.load({
 .dsh-xq-dock-wrap,.dsh-xq-settings,.dsh-xq-overlay,.dsh-xq-dialog{--dsh-xq-muted:color-mix(in srgb,var(--dsw-alias-label-primary) 78%,var(--dsw-alias-label-secondary))}
 .dsh-xq-dock-wrap{width:100%;max-width:var(--dsh-composer-card-max-width,820px);margin:0 auto;box-sizing:border-box;padding:0 calc(var(--dsh-composer-side-clearance,0px) + 16px) 8px}
 .dsh-xq-dock{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px}
+.dsh-xq-dock-legend{width:100%;margin-top:4px;padding:0 4px;box-sizing:border-box;font-size:11px;line-height:16px;color:var(--dsh-xq-muted);text-align:center;overflow-wrap:anywhere}
 .dsh-xq-action{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:transparent;font:inherit;font-size:12px;line-height:18px;color:var(--dsh-xq-muted);cursor:pointer;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
 .dsh-xq-action:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
 .dsh-xq-action-primary{border-color:var(--dsw-alias-label-primary);background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-weight:600}

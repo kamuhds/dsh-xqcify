@@ -51,7 +51,7 @@ const settings = require('../lib/settings-schema.cjs')
 
 test('manifest identifies the bundle, client half, and DSH compatibility', () => {
   assert.equal(packageJson.name, 'dsh-xqcify')
-  assert.equal(packageJson.version, '1.2.1')
+  assert.equal(packageJson.version, '1.2.2')
   assert.equal(packageJson.type, 'module')
   assert.equal(packageJson.license, 'MIT')
   assert.equal(packageJson.main, './index.js')
@@ -425,6 +425,38 @@ test('client wires the dock, AI preview, guarded writes, and settings-only confi
   for (const removed of ['button.open', 'button.apply', 'field.source', 'field.result', 'notice.structured', 'notice.copied', 'button.rewriteTitle', 'settings.autoSave']) {
     assert.equal(dict.includes(`'${removed}'`), false, `old popup copy should be gone: ${removed}`)
   }
+})
+
+test('toolbar hints explain each action, when it writes, and how to undo', () => {
+  const source = read('src/client.js')
+  for (const needle of [
+    'const quickTip = tf(\'btn.quickTitle\'',
+    'const aiTip = pendingLlm',
+    'const personaTip = t(\'btn.personaTitle\')',
+    'const restoreTip = t(\'btn.restoreTitle\')',
+    'const toolbarLegend = pendingLlm',
+    'h(\'div\', { className: \'dsh-xq-dock-legend\' }, toolbarLegend)',
+    'title: quickTip',
+    'title: aiTip',
+    'title: personaTip',
+    'title: restoreTip',
+    'title: t(\'dialog.replaceTitle\')',
+    't(\'dialog.rerollTitle\')',
+    'title: t(\'dialog.closeTitle\')',
+    'title: t(\'btn.fallbackTitle\')',
+    't(\'toolbar.legendPending\')',
+    'stateReason ? \' \' + stateReason : \'\'',
+  ]) assert.ok(source.includes(needle), `missing button hint contract piece: ${needle}`)
+  for (const phrase of [
+    '不调用模型、不消耗额度',
+    '先生成预览；点「替换到输入框」才会覆盖草稿',
+    '/xqc-persona 前缀',
+    '只保留最近一次',
+    'no model call, no quota',
+    'opens a preview. The draft changes only after you click Replace draft',
+    '/xqc-persona prefix',
+    'Only the latest baseline is kept',
+  ]) assert.ok(source.includes(phrase), `button hint copy is missing: ${phrase}`)
 })
 
 test('built client loads, migrates legacy prefs, renders all advanced settings, and registers both entries', () => {
