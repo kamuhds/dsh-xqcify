@@ -4,9 +4,17 @@
 
 ## 安装到 DSH
 
-1. 克隆或下载本仓库到本地。
-2. 在 DSH 打开 **Plugins**，选择添加本地插件目录，指向仓库根目录（包含 `package.json` 与 `cordis.patch.yml` 的那一层）。
-3. 启用后打开任意会话；输入框工具栏会出现带闪电的对话气泡按钮。若尚未显示，可切换会话或刷新页面。
+不需要发布到 npm，可以直接在 DSH 里安装：
+
+1. 打开 **Plugins → Add plugin**。
+2. 在安装框填写：
+   ```text
+   github:kamuhds/dsh-xqcify
+   ```
+3. 按界面提示安装并启用。DSH 会从 GitHub 默认分支 `main` 取包；需要固定版本时，可在地址末尾追加 `#<完整 commit SHA>`。
+4. 打开任意会话；输入框工具栏会出现带闪电的对话气泡按钮。若尚未显示，可切换会话或刷新页面。
+
+也可以克隆或下载本仓库，然后在 **Plugins → Add plugin** 选择本地目录，指向仓库根目录（包含 `package.json` 与 `cordis.patch.yml` 的那一层），再启用。
 
 ## 怎么用
 
