@@ -51,7 +51,7 @@ const settings = require('../lib/settings-schema.cjs')
 
 test('manifest identifies the bundle, client half, and DSH compatibility', () => {
   assert.equal(packageJson.name, 'dsh-xqcify')
-  assert.equal(packageJson.version, '1.2.0')
+  assert.equal(packageJson.version, '1.2.1')
   assert.equal(packageJson.type, 'module')
   assert.equal(packageJson.license, 'MIT')
   assert.equal(packageJson.main, './index.js')
@@ -188,6 +188,9 @@ test('Host entry exposes the integrated xQcify host plugin', () => {
   assert.match(host, /from '\.\/lib\/settings-schema\.cjs'/)
   assert.match(host, /validateSettings/)
   assert.match(host, /pathname === '\/xqcify\/api\/config'/)
+  assert.match(host, /resolveSessionRoute/)
+  assert.match(host, /agent\?\.model\?\.current\?\.\(\)/)
+  assert.match(host, /sessionId: typeof body\.sessionId === 'string'/)
   assert.match(host, /ctx\.inject\(\['skills'\]/)
   assert.match(host, /ctx\.inject\(\['webServer'\]/)
   assert.match(host, /registerProvider/)
@@ -389,6 +392,7 @@ test('client wires the dock, AI preview, guarded writes, and settings-only confi
     'settings.advancedTitle', 'settings.advancedNote', 'settings.advanced.', 'ADVANCED_FIELDS',
     'settingsSchema.SETTINGS_DEFAULTS', 'settingsSchema.normalizeSettings', 'settingsSchema.validateSettings',
     'bootstrapPrefs', 'hasStoredPrefs', 'patchAdvanced', 'validationErrorText', 'settings.syncFailed',
+    'sessionId: props.sessionId',
     'savePrefs', 'PREFS_EVENT', 'LEGACY_SUITE_PREFS_KEY',
     "role: 'dialog'", "'aria-modal': 'true'", 'dialog.replace', 'dialog.reroll', 'dialog.pending',
   ]) assert.ok(source.includes(needle), `missing client contract piece: ${needle}`)
@@ -604,7 +608,7 @@ async function invokeApi(route, method, pathname, payload) {
   return { status: res.status, data: JSON.parse(res.body) }
 }
 
-async function createHostHarness(config = {}, llm) {
+async function createHostHarness(config = {}, llm, options = {}) {
   const host = await import(new URL('../index.js', import.meta.url))
   const providers = []
   const routes = []
@@ -621,10 +625,12 @@ async function createHostHarness(config = {}, llm) {
       if (key === 'skills') return ctx.skills
       if (key === 'webServer') return ctx.webServer
       if (key === 'llm') return llm
+      if (key === 'agents') return ctx.agents
       if (key === 'agentDefaultModel') return ctx.agentDefaultModel
       return undefined
     },
-    agentDefaultModel: { currentSelection() { return null } },
+    agents: options.agents || { get() { return undefined } },
+    agentDefaultModel: options.agentDefaultModel || { currentSelection() { return null } },
     skills: {
       registerProvider(create) {
         providers.push(create({
@@ -732,8 +738,10 @@ await testAsync('host config API reads legacy defaults, validates edits, and upd
     assert.equal(read.data.settings.temperature, 0.2)
     assert.equal(read.data.settings.timeoutMs, 45000)
     assert.equal(read.data.settings.skillRank, 640)
-    assert.equal(read.data.settings.provider, 'legacy')
-    assert.equal(read.data.settings.model, 'legacy-m')
+    assert.equal(read.data.settings.provider, '', 'legacy provider/model are a routing fallback, not a pinned Settings value')
+    assert.equal(read.data.settings.model, '')
+    assert.equal(read.data.provider, 'legacy')
+    assert.equal(read.data.model, 'legacy-m')
     assert.equal(read.data.defaults.temperature, 0.7)
     assert.equal(read.data.limits.temperature.max, 2)
     assert.equal(read.data.fields.length, settings.ADVANCED_FIELDS.length)
@@ -884,6 +892,137 @@ await testAsync('host AI rewrite consumes the latest validated settings snapshot
     assert.equal(local.data.value.stt, false)
     assert.equal(typeof local.data.value.rewritten, 'string')
     assert.ok(local.data.value.rewritten.length > 0)
+  } finally {
+    for (const cleanup of harness.cleanups) cleanup()
+  }
+})
+
+await testAsync('host AI rewrite follows the requesting session model unless a dedicated model is pinned', async () => {
+  const captured = []
+  const llm = {
+    async resolveModelInfo() {
+      return { defaultMaxTokens: 8000, reasoning: { efforts: [{ id: 'off' }] } }
+    },
+    stream(options) {
+      captured.push(options)
+      return (async function* () {
+        yield { type: 'text-delta', text: 'Session xQc rewrite' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
+    },
+  }
+  const sessions = {
+    'session-a': { provider: 'session-provider-a', model: 'session-model-a' },
+    'session-b': { provider: 'session-provider-b', model: 'session-model-b' },
+  }
+  const harness = await createHostHarness({}, llm, {
+    agents: {
+      get(id) {
+        return id in sessions ? { model: { current() { return sessions[id] } } } : undefined
+      },
+    },
+    agentDefaultModel: {
+      currentSelection() { return { provider: 'global-provider', model: 'global-model' } },
+    },
+  })
+  try {
+    const request = (sessionId, requestId) => invokeApi(harness.route, 'POST', '/xqcify/api/rewrite', {
+      text: '优化登录页，不要改接口。',
+      mode: 'llm',
+      requestId,
+      ...(sessionId === undefined ? {} : { sessionId }),
+    })
+
+    const first = await request('session-a', 'req-session-a')
+    assert.equal(first.status, 200)
+    assert.equal(first.data.value.provider, 'session-provider-a')
+    assert.equal(first.data.value.model, 'session-model-a')
+
+    const second = await request('session-b', 'req-session-b')
+    assert.equal(second.status, 200)
+    assert.equal(second.data.value.provider, 'session-provider-b')
+    assert.equal(second.data.value.model, 'session-model-b')
+    assert.equal(captured[0].provider, 'session-provider-a')
+    assert.equal(captured[1].provider, 'session-provider-b')
+
+    const unknownSession = await request('session-unknown', 'req-session-unknown')
+    assert.equal(unknownSession.status, 200)
+    assert.equal(unknownSession.data.value.provider, 'global-provider')
+    assert.equal(unknownSession.data.value.model, 'global-model')
+
+    const noSession = await request(undefined, 'req-session-none')
+    assert.equal(noSession.status, 200)
+    assert.equal(noSession.data.value.provider, 'global-provider')
+    assert.equal(captured[2].provider, 'global-provider')
+    assert.equal(captured[3].provider, 'global-provider')
+
+    const pin = await invokeApi(harness.route, 'POST', '/xqcify/api/config', {
+      settings: { provider: 'pinned-provider', model: 'pinned-model' },
+    })
+    assert.equal(pin.status, 200)
+    const pinned = await request('session-a', 'req-session-pinned')
+    assert.equal(pinned.status, 200)
+    assert.equal(pinned.data.value.provider, 'pinned-provider')
+    assert.equal(pinned.data.value.model, 'pinned-model')
+    assert.equal(captured[4].provider, 'pinned-provider')
+
+    const unpin = await invokeApi(harness.route, 'POST', '/xqcify/api/config', {
+      settings: { provider: '', model: '' },
+    })
+    assert.equal(unpin.status, 200)
+    const followAgain = await request('session-a', 'req-session-follow-again')
+    assert.equal(followAgain.status, 200)
+    assert.equal(followAgain.data.value.provider, 'session-provider-a')
+    assert.equal(followAgain.data.value.model, 'session-model-a')
+    assert.equal(captured[5].provider, 'session-provider-a')
+  } finally {
+    for (const cleanup of harness.cleanups) cleanup()
+  }
+})
+
+await testAsync('host session model outranks the legacy cordis routing fallback', async () => {
+  const captured = []
+  const llm = {
+    async resolveModelInfo() { return null },
+    stream(options) {
+      captured.push(options)
+      return (async function* () {
+        yield { type: 'text-delta', text: 'Legacy-aware xQc rewrite' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
+    },
+  }
+  const harness = await createHostHarness({ provider: 'legacy-provider', model: 'legacy-model' }, llm, {
+    agents: {
+      get(id) {
+        return id === 'session-a'
+          ? { model: { current() { return { provider: 'session-provider', model: 'session-model' } } } }
+          : undefined
+      },
+    },
+  })
+  try {
+    const sessionResult = await invokeApi(harness.route, 'POST', '/xqcify/api/rewrite', {
+      text: '优化登录页，不要改接口。',
+      mode: 'llm',
+      requestId: 'req-session-legacy',
+      sessionId: 'session-a',
+    })
+    assert.equal(sessionResult.status, 200)
+    assert.equal(sessionResult.data.value.provider, 'session-provider')
+    assert.equal(sessionResult.data.value.model, 'session-model')
+    assert.equal(captured[0].provider, 'session-provider')
+
+    const fallback = await invokeApi(harness.route, 'POST', '/xqcify/api/rewrite', {
+      text: '优化登录页，不要改接口。',
+      mode: 'llm',
+      requestId: 'req-session-legacy-fallback',
+      sessionId: 'session-unknown',
+    })
+    assert.equal(fallback.status, 200)
+    assert.equal(fallback.data.value.provider, 'legacy-provider')
+    assert.equal(fallback.data.value.model, 'legacy-model')
+    assert.equal(captured[1].provider, 'legacy-provider')
   } finally {
     for (const cleanup of harness.cleanups) cleanup()
   }

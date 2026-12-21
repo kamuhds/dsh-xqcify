@@ -14,7 +14,8 @@
  *
  * AI rewrite runs on an isolated `ctx.llm.stream()` call (no session created, no history read,
  * no conversation context consumed), automatically sizes output budget for thinking models via
- * `llm.resolveModelInfo()`, and supports per-request provider/model overrides from the Settings page.
+ * `llm.resolveModelInfo()`. The Settings page can pin a dedicated model; otherwise the
+ * rewrite follows the requesting session's selected model (`agent.model.current()`).
  */
 
 import { readFileSync, existsSync } from 'node:fs'
@@ -275,7 +276,13 @@ export function apply(ctx, config = {}) {
   // Settings → xQcify is the canonical user-facing store. Legacy top-level
   // fields (and a nested `settings` object) still seed the boot runtime so
   // existing cordis.patch.yml customizations keep working during migration.
-  let runtimeSettings = normalizeSettings({ ...legacyConfig, ...nestedSettings })
+  // Top-level provider/model are deliberately excluded here: they remain a
+  // routing fallback *after* the requesting session's selected model, not a
+  // pinned Settings value that would override it.
+  const legacyBoot = { ...legacyConfig }
+  delete legacyBoot.provider
+  delete legacyBoot.model
+  let runtimeSettings = normalizeSettings({ ...legacyBoot, ...nestedSettings })
 
   const localRewriter = createRewriter({ tier: runtimeSettings.tier, stt: runtimeSettings.stt })
   const inFlight = new Map()
@@ -317,24 +324,45 @@ export function apply(ctx, config = {}) {
     }, 'dsh-xqcify: built-in skills provider')
   })
 
-  function resolveRoute(activeCtx, overrides, settings = runtimeSettings) {
-    const reqProvider = typeof overrides?.provider === 'string' ? overrides.provider.trim() : ''
-    const reqModel = typeof overrides?.model === 'string' ? overrides.model.trim() : ''
+  function cleanRoute(selection) {
+    const provider = typeof selection?.provider === 'string' ? selection.provider.trim() : ''
+    const model = typeof selection?.model === 'string' ? selection.model.trim() : ''
+    return provider && model ? { provider, model } : null
+  }
 
-    let sessionProvider = ''
-    let sessionModel = ''
+  function resolveSessionRoute(activeCtx, sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) return null
     try {
-      const sel = activeCtx.get?.('agentDefaultModel')?.currentSelection?.()
-      if (sel?.provider) sessionProvider = String(sel.provider)
-      if (sel?.model) sessionModel = String(sel.model)
+      const agent = activeCtx.get?.('agents')?.get?.(sessionId.trim())
+      return cleanRoute(agent?.model?.current?.())
     } catch {
-      // ignore
+      return null
     }
+  }
 
-    // Priority: per-request override > live Settings value > legacy cordis config > active DSH default model
-    const provider = reqProvider || settings.provider || configProvider || sessionProvider
-    const model = reqModel || settings.model || configModel || sessionModel
-    if (provider && model) return { provider, model }
+  function resolveDefaultRoute(activeCtx) {
+    try {
+      return cleanRoute(activeCtx.get?.('agentDefaultModel')?.currentSelection?.())
+    } catch {
+      return null
+    }
+  }
+
+  function resolveRoute(activeCtx, overrides, settings = runtimeSettings) {
+    // Priority: per-request override > pinned Settings model > the model
+    // selected in the requesting session > legacy cordis config > DSH default.
+    // Each source is used as a complete provider/model pair; partial legacy
+    // values never get combined with a different provider.
+    const candidates = [
+      cleanRoute(overrides),
+      cleanRoute({ provider: settings.provider, model: settings.model }),
+      resolveSessionRoute(activeCtx, overrides?.sessionId),
+      cleanRoute({ provider: configProvider, model: configModel }),
+      resolveDefaultRoute(activeCtx),
+    ]
+    for (const candidate of candidates) {
+      if (candidate) return candidate
+    }
     return null
   }
 
@@ -448,7 +476,7 @@ export function apply(ctx, config = {}) {
 
     const route = resolveRoute(activeCtx, params, requestSettings)
     if (!route) {
-      const err = new Error('未检测到可用模型，请在「设置 → xQcify」中指定模型')
+      const err = new Error('未检测到可用模型：请先在当前会话选择模型，或在「设置 → xQcify」指定专用模型')
       err.code = 'no_route'
       throw err
     }
@@ -805,6 +833,7 @@ export function apply(ctx, config = {}) {
                   tier,
                   stt,
                   targetLanguage,
+                  sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
                   provider: typeof body.provider === 'string' ? body.provider : undefined,
                   model: typeof body.model === 'string' ? body.model : undefined,
                   timeoutMs: body.timeoutMs,
