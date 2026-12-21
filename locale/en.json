@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "xQcify prompt rewriter",
-    "description": "Adds an xQcify prompt button beside the composer. Open it, choose Steady, Live, or Rage128, toggle STT xQcnese jokes, and select Rewrite prompt to preview a locally rewritten version of your draft. Copy result copies the text; Use in composer writes it into the draft and offers one-click Undo xQcify. The xQcify v2.0.0 rule engine runs entirely in your browser: it makes no model call or network request and does not read session history. For safety, applying is disabled when the draft contains a quote, reference chip, attachment, or command; copy the result instead. Only your style and STT preferences are saved in local browser storage."
+    "description": "Adds an xQcify prompt button beside the composer. Configure Steady, Live, or Rage128 energy and toggle STT xQcnese jokes in Settings → xQcify; the toolbar button then rewrites the current draft directly, with a separate one-click Undo xQcify button to restore the original. The xQcify v2.0.0 rule engine runs entirely in your browser: it makes no model call or network request and does not read session history. For safety, rewriting is disabled when the draft contains a quote, reference chip, attachment, or command, or when its plain-text state cannot be verified. Only your style and STT preferences are saved in local browser storage."
   }
 }

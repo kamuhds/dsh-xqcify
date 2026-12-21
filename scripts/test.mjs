@@ -93,6 +93,8 @@ test('English and Chinese display metadata are complete and specific', () => {
     assert.match(data.meta.description, /Steady/)
     assert.match(data.meta.description, /Rage128/)
     assert.match(data.meta.description, /STT/)
+    assert.match(data.meta.description, /Settings|设置/)
+    assert.match(data.meta.description, /draft|草稿/)
     assert.equal('detail' in data.meta, false, 'omit meta.detail to use README fallback')
   }
   assert.match(readJson('locale/zh.json').meta.title, /xQcify/)
@@ -226,28 +228,37 @@ test('client CSS uses only inspected DSH alias theme tokens', () => {
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|@import|url\(/i)
 })
 
-test('client wires the composer draft, portal, undo, and localized copy', () => {
+test('client wires direct composer rewriting, undo, and localized settings copy', () => {
   const source = read('src/client.js')
   for (const needle of [
-    "conversation.input.right", "id: 'xqcify'", "order: 21", 'useInput', 'setDraft',
-    'useDocumentPortal', 'onKeyDownCapture', "role: 'dialog'", "'aria-modal': 'true'",
-    "role: 'switch'", "'aria-checked'", "role: 'radiogroup'", "'aria-checked'", 'Undo xQcify',
-    'localStorage', 'aria-label', 'useId', 'aria-expanded', 'aria-describedby',
-    'selectStructured', 'hasStructuredDraft', 'hasStructuredInput', 'isComposing', 'notice.structured',
-    'readStoredDraftState', 'CONVERSATION_STORAGE_PREFIX', 'draftUnverified', 'notice.unverified',
+    'conversation.input.right', 'settings.section', "id: 'xqcify'", "id: 'dsh-xqcify'",
+    'order: 21', 'order: 36', 'useInput', 'setDraft', 'useDocumentPortal', 'xqcifyEngine.rewrite',
+    "role: 'switch'", "role: 'radiogroup'", "role: 'radio'", "'aria-checked'", 'aria-label',
+    'button.label', 'button.rewriteTitle', 'button.undo', 'button.protected', 'button.empty',
+    'selectStructured', 'hasStructuredInput', 'draftProtected', 'draftUnverified',
+    'readStoredDraftState', 'CONVERSATION_STORAGE_PREFIX', 'settings.title', 'settings.note',
+    'savePrefs', 'PREFS_EVENT',
   ]) assert.ok(source.includes(needle), `missing client contract piece: ${needle}`)
   assert.equal(source.includes('/(^|\\n)> /'), false, 'quotes must come from the semantic draft, not a line-start guess')
+  for (const removed of ["role: 'dialog'", "'aria-modal'", 'useId', 'dsh-xq-dialog', 'dsh-xq-backdrop']) {
+    assert.equal(source.includes(removed), false, `old popup contract should be gone: ${removed}`)
+  }
   const dict = source.split('const LOCALES = {')[1].split('\n    let boundTranslate')[0]
   for (const key of [
-    'button.open', 'button.rewrite', 'button.apply', 'button.undo', 'field.source', 'field.result',
-    'tier.steady.label', 'tier.live.label', 'tier.rage128.label', 'field.stt', 'error.empty', 'notice.copied',
-    'notice.structured', 'notice.unverified', 'button.structuredBlocked',
+    'button.label', 'button.rewriteTitle', 'button.undo', 'button.busy', 'button.protected',
+    'button.empty', 'button.dismiss', 'field.style', 'field.styleHint', 'field.stt', 'field.sttHint',
+    'tier.steady.label', 'tier.live.label', 'tier.rage128.label', 'badge.sttOn', 'badge.sttOff',
+    'settings.nav', 'settings.title', 'settings.desc', 'settings.note', 'settings.autoSave',
+    'error.rewrite', 'error.undo', 'footer.local', 'footer.version',
   ]) {
-    assert.equal((dict.match(new RegExp(`'${key.replace('.', '\\.')}'`, 'g')) || []).length, 2, `missing bilingual key ${key}`)
+    assert.equal((dict.match(new RegExp(`'${key.replace(/\./g, '\\.')}'`, 'g')) || []).length, 2, `missing bilingual key ${key}`)
+  }
+  for (const removed of ['button.open', 'button.apply', 'field.source', 'field.result', 'notice.structured', 'notice.copied']) {
+    assert.equal(dict.includes(`'${removed}'`), false, `old popup copy should be gone: ${removed}`)
   }
 })
 
-test('built client module loads and registers its composer entry without side effects', () => {
+test('built client module loads and registers its composer and settings entries without side effects', () => {
   let loaded = null
   const sandbox = {
     window: {
@@ -270,7 +281,6 @@ test('built client module loads and registers its composer entry without side ef
     createElement() { throw new Error('render is not part of this smoke test') },
     useCallback: callback => callback,
     useEffect() {},
-    useId: () => 'test-id',
     useRef: value => ({ current: value }),
     useState: value => [typeof value === 'function' ? value() : value, () => {}],
   }
@@ -281,9 +291,8 @@ test('built client module loads and registers its composer entry without side ef
   assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale'])
   assert.equal(typeof plugin.apply, 'function')
   const effects = []
-  let injectedSlot = null
-  let registration = null
-  let component = null
+  const injectedSlots = []
+  const registrations = []
   let dictionary = null
   const ctx = {
     effect(callback, label) {
@@ -303,25 +312,33 @@ test('built client module loads and registers its composer entry without side ef
     },
     slots: {
       inject(key, callback) {
-        injectedSlot = key
+        injectedSlots.push(key)
         return callback()
       },
       register(options, view) {
-        registration = options
-        component = view
+        registrations.push({ options, view })
         return () => {}
       },
     },
   }
   plugin.apply(ctx)
-  assert.equal(injectedSlot, 'conversation.input.right')
-  assert.equal(registration.id, 'xqcify')
-  assert.equal(registration.order, 21)
-  assert.equal(registration.name, 'conversation.input.right')
-  assert.equal(registration.label(), 'xQcify 提示词')
-  assert.equal(typeof component, 'function')
+  assert.deepEqual(injectedSlots, ['conversation.input.right', 'settings.section'])
+  assert.equal(registrations.length, 2)
+  const [composer, settings] = registrations
+  assert.equal(composer.options.id, 'xqcify')
+  assert.equal(composer.options.order, 21)
+  assert.equal(composer.options.name, 'conversation.input.right')
+  assert.equal(composer.options.label(), 'xQcify 改写提示词')
+  assert.equal(typeof composer.view, 'function')
+  assert.equal(settings.options.id, 'dsh-xqcify')
+  assert.equal(settings.options.order, 36)
+  assert.equal(settings.options.name, 'settings.section')
+  assert.equal(settings.options.label(), 'xQcify')
+  assert.equal(typeof settings.view, 'function')
+  assert.notEqual(composer.view, settings.view)
   assert.equal(sandbox.document.head.children.length, 1)
-  assert.match(sandbox.document.head.children[0].textContent, /\.dsh-xq-dialog\{/)
+  assert.match(sandbox.document.head.children[0].textContent, /\.dsh-xq-settings\{/)
+  assert.doesNotMatch(sandbox.document.head.children[0].textContent, /\.dsh-xq-dialog\{/)
   for (const effect of effects) if (typeof effect.cleanup === 'function') effect.cleanup()
   assert.equal(sandbox.document.head.children[0].removed, true)
 })
