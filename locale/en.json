@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "xQcify prompt rewriter",
-    "description": "Adds an xQcify prompt button beside the composer. Configure Steady, Live, or Rage128 energy and toggle STT xQcnese jokes in Settings → xQcify; the toolbar button then rewrites the current draft directly, with a separate one-click Undo xQcify button to restore the original. The xQcify v2.0.0 rule engine runs entirely in your browser: it makes no model call or network request and does not read session history. For safety, rewriting is disabled when the draft contains a quote, reference chip, attachment, or command, or when its plain-text state cannot be verified. Only your style and STT preferences are saved in local browser storage."
+    "title": "xQcify prompt suite",
+    "description": "Adds an xQcify prompt toolbar to DeepSeek Harness. Quick xQcify rewrites the current draft directly with the bundled v2.0.0 rule engine and no model call; AI rewrite can use a dedicated provider/model and the built-in xQc persona and prompt-rewrite Skills, with a preview before replacing the draft. Configure Steady, Live, or Rage128 energy, STT xQcnese jokes, output language, model, timeout, and toolbar visibility in Settings → xQcify. The plugin also registers /xqc-persona and /xqc-prompt-rewrite. Direct writes are disabled for structured drafts containing a quote, reference chip, attachment, or command, or when draft structure cannot be verified. Quick rewrite stays local; AI rewrite sends the current draft to the configured model. Only preferences are stored in local browser storage."
   }
 }

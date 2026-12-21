@@ -3,7 +3,12 @@
 ## xQcify v2.0.0 prompt rewriter
 
 `vendor/xqcify-v2.js` is a verbatim copy of the supplied standalone engine. It is
-also embedded into the generated browser bundle `client.js`.
+also embedded into the generated browser bundle `client.js`. `lib/local-engine.js`
+is the same v2.0.0 engine repackaged as an ES module for the Host API and keeps
+the upstream MIT attribution.
+
+`skills/xqc-persona/SKILL.md` and `skills/xqc-prompt-rewrite/SKILL.md` are
+original plugin content distributed under the repository's MIT license.
 
 - Source: <https://github.com/wishlessable/xQcify-for-Codex>
 - Adapted version: v2.0.0

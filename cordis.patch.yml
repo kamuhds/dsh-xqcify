@@ -1,3 +1,14 @@
 - insert:
     - id: xqcify
       name: 'dsh-xqcify'
+      config:
+        # The same defaults can be changed in DSH Settings → xQcify. The
+        # provider/model pair below is only a fallback when Settings leaves the
+        # dedicated AI rewrite model unset.
+        # provider: wb
+        # model: deepseek-v4.1-flash
+        defaultTier: live
+        defaultStt: true
+        temperature: 0.7
+        timeoutMs: 60000
+        skillRank: 550

@@ -50,14 +50,19 @@ const engine = loadEngine()
 
 test('manifest identifies the bundle, client half, and DSH compatibility', () => {
   assert.equal(packageJson.name, 'dsh-xqcify')
+  assert.equal(packageJson.version, '1.1.0')
   assert.equal(packageJson.type, 'module')
   assert.equal(packageJson.license, 'MIT')
+  assert.equal(packageJson.main, './index.js')
   assert.equal(packageJson.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(packageJson.dsh.client.platform, 'web')
   assert.equal(packageJson.dsh.client.immediately, true)
   assert.ok(packageJson.dsh.client.inject.includes('@deepseek-ai/dsh-client-locale'))
+  assert.ok(packageJson.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-slots'))
   assert.ok(packageJson.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-conversation'))
   assert.equal(packageJson.engines.dsh, '^0.3.0-rc.2')
+  assert.equal(packageJson.engines.node, '>=20')
+  assert.ok(packageJson.exports['./engine'])
 })
 
 test('manifest exports and packaged files exist', () => {
@@ -70,7 +75,12 @@ test('manifest exports and packaged files exist', () => {
     assert.ok(exists(required), `missing packaged file ${required}`)
   }
   assert.ok(packageJson.files.includes('vendor'))
+  assert.ok(packageJson.files.includes('lib'))
+  assert.ok(packageJson.files.includes('skills'))
   assert.ok(packageJson.files.includes('locale/*.json'))
+  for (const required of ['lib/local-engine.js', 'skills/xqc-persona/SKILL.md', 'skills/xqc-prompt-rewrite/SKILL.md']) {
+    assert.ok(exists(required), `missing integrated suite file ${required}`)
+  }
 })
 
 test('bundle patch inserts one xqcify row', () => {
@@ -80,8 +90,31 @@ test('bundle patch inserts one xqcify row', () => {
   assert.equal((patch.match(/\bid:\s*xqcify\b/g) || []).length, 1)
 })
 
-test('Host entry is a valid no-op module', () => {
-  assert.match(read('index.js'), /export function apply\(\) \{\}/)
+test('Host entry exposes the integrated xQcify host plugin', () => {
+  const host = read('index.js')
+  assert.match(host, /export const name = 'dsh-xqcify'/)
+  assert.match(host, /export function apply\(ctx, config = \{\}\)/)
+  assert.match(host, /from '\.\/lib\/local-engine\.js'/)
+  assert.match(host, /ctx\.inject\(\['skills'\]/)
+  assert.match(host, /ctx\.inject\(\['webServer'\]/)
+  assert.match(host, /registerProvider/)
+  assert.match(host, /auth: 'required'/)
+  assert.match(host, /path: '\/xqcify\/api'/)
+  assert.match(host, /provider: 'dsh-xqcify'/)
+  assert.doesNotMatch(host, /xqc-suite|source: \{ kind: 'plugin'/)
+})
+
+test('bundled skills are complete and use the expected names', () => {
+  for (const [id, needles] of [
+    ['xqc-persona', ['xQc', 'Steady', 'Rage128', '只读']],
+    ['xqc-prompt-rewrite', ['Prompt Rewriter', 'steady', 'live', 'rage128']],
+  ]) {
+    const skill = read(`skills/${id}/SKILL.md`)
+    assert.match(skill, new RegExp(`^name: ${id}$`, 'm'))
+    assert.match(skill, /^description:/m)
+    assert.match(skill, /^whenToUse:/m)
+    for (const needle of needles) assert.ok(skill.includes(needle), `skill ${id} is missing ${needle}`)
+  }
 })
 
 test('English and Chinese display metadata are complete and specific', () => {
@@ -95,6 +128,8 @@ test('English and Chinese display metadata are complete and specific', () => {
     assert.match(data.meta.description, /STT/)
     assert.match(data.meta.description, /Settings|设置/)
     assert.match(data.meta.description, /draft|草稿/)
+    assert.match(data.meta.description, /AI/)
+    assert.match(data.meta.description, /Skill/)
     assert.equal('detail' in data.meta, false, 'omit meta.detail to use README fallback')
   }
   assert.match(readJson('locale/zh.json').meta.title, /xQcify/)
@@ -106,7 +141,7 @@ test('icon is self-contained, theme-neutral artwork within limits', () => {
   assert.match(icon, /viewBox="0 0 36 36"/)
   assert.match(icon, /width="36" height="36"/)
   assert.doesNotMatch(icon, /<script|<style|<text|<foreignObject|<image|\son\w+=|href=/i)
-  assert.match(icon, /aria-label="xQcify prompt rewriter"/)
+  assert.match(icon, /aria-label="xQcify prompt suite"/)
   assert.match(icon, /<path /)
 })
 
@@ -228,37 +263,43 @@ test('client CSS uses only inspected DSH alias theme tokens', () => {
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|@import|url\(/i)
 })
 
-test('client wires direct composer rewriting, undo, and localized settings copy', () => {
+test('client wires the dock, AI preview, guarded writes, and settings-only configuration', () => {
   const source = read('src/client.js')
   for (const needle of [
-    'conversation.input.right', 'settings.section', "id: 'xqcify'", "id: 'dsh-xqcify'",
-    'order: 21', 'order: 36', 'useInput', 'setDraft', 'useDocumentPortal', 'xqcifyEngine.rewrite',
+    'conversation.input.dock', 'settings.section', "id: 'xqcify'", "id: 'dsh-xqcify'",
+    'order: 26', 'order: 36', 'useInput', 'setDraft', 'useDocumentPortal', 'xqcifyEngine.rewrite',
+    'callRewriteApi', "API_ROUTE = '/xqcify/api'",
     "role: 'switch'", "role: 'radiogroup'", "role: 'radio'", "'aria-checked'", 'aria-label',
-    'button.label', 'button.rewriteTitle', 'button.undo', 'button.protected', 'button.empty',
+    'button.label', 'btn.quick', 'btn.llm', 'btn.cancel', 'btn.restore', 'btn.fallback', 'btn.persona',
     'selectStructured', 'hasStructuredInput', 'draftProtected', 'draftUnverified',
-    'readStoredDraftState', 'CONVERSATION_STORAGE_PREFIX', 'settings.title', 'settings.note',
-    'savePrefs', 'PREFS_EVENT',
+    'readStoredDraftState', 'CONVERSATION_STORAGE_PREFIX', 'BUSY_PHASES', 'writeBlocked',
+    'pendingBaseRef', 'requestIdRef', 'abortRequest', 'cancelLlm', 'error.draftChanged',
+    'settings.title', 'settings.modelTitle', 'settings.save', 'settings.note',
+    'savePrefs', 'PREFS_EVENT', 'LEGACY_SUITE_PREFS_KEY',
+    "role: 'dialog'", "'aria-modal': 'true'", 'dialog.replace', 'dialog.reroll', 'dialog.pending',
   ]) assert.ok(source.includes(needle), `missing client contract piece: ${needle}`)
-  assert.equal(source.includes('/(^|\\n)> /'), false, 'quotes must come from the semantic draft, not a line-start guess')
-  for (const removed of ["role: 'dialog'", "'aria-modal'", 'useId', 'dsh-xq-dialog', 'dsh-xq-backdrop']) {
-    assert.equal(source.includes(removed), false, `old popup contract should be gone: ${removed}`)
+  assert.equal(source.includes('conversation.input.right'), false, 'the old right-slot button must not remain')
+  for (const removed of ['setTier', 'setStt', 'setTargetLanguage']) {
+    assert.equal(source.includes(removed), false, `toolbar configuration state must be gone: ${removed}`)
   }
+  assert.equal((source.match(/h\(TierSelector/g) || []).length, 1, 'TierSelector must only be used by the Settings page')
+  assert.equal(source.includes('/(^|\\n)> /'), false, 'quotes must come from the semantic draft, not a line-start guess')
   const dict = source.split('const LOCALES = {')[1].split('\n    let boundTranslate')[0]
-  for (const key of [
-    'button.label', 'button.rewriteTitle', 'button.undo', 'button.busy', 'button.protected',
-    'button.empty', 'button.dismiss', 'field.style', 'field.styleHint', 'field.stt', 'field.sttHint',
-    'tier.steady.label', 'tier.live.label', 'tier.rage128.label', 'badge.sttOn', 'badge.sttOff',
-    'settings.nav', 'settings.title', 'settings.desc', 'settings.note', 'settings.autoSave',
-    'error.rewrite', 'error.undo', 'footer.local', 'footer.version',
-  ]) {
+  const usedKeys = new Set()
+  for (const match of source.matchAll(/\b(?:t|tf)\('([^']+)'/g)) usedKeys.add(match[1])
+  for (const key of usedKeys) {
+    if (key === 'tier.' || key === 'lang.') continue
     assert.equal((dict.match(new RegExp(`'${key.replace(/\./g, '\\.')}'`, 'g')) || []).length, 2, `missing bilingual key ${key}`)
   }
-  for (const removed of ['button.open', 'button.apply', 'field.source', 'field.result', 'notice.structured', 'notice.copied']) {
+  for (const key of ['btn.quick', 'btn.llm', 'btn.restore', 'settings.modelTitle', 'settings.save', 'dialog.title', 'dialog.replace', 'error.draftChanged']) {
+    assert.ok(usedKeys.has(key), `expected client to reference ${key}`)
+  }
+  for (const removed of ['button.open', 'button.apply', 'field.source', 'field.result', 'notice.structured', 'notice.copied', 'button.rewriteTitle', 'settings.autoSave']) {
     assert.equal(dict.includes(`'${removed}'`), false, `old popup copy should be gone: ${removed}`)
   }
 })
 
-test('built client module loads and registers its composer and settings entries without side effects', () => {
+test('built client module loads and registers its dock and settings entries without side effects', () => {
   let loaded = null
   const sandbox = {
     window: {
@@ -322,13 +363,13 @@ test('built client module loads and registers its composer and settings entries 
     },
   }
   plugin.apply(ctx)
-  assert.deepEqual(injectedSlots, ['conversation.input.right', 'settings.section'])
+  assert.deepEqual(injectedSlots, ['conversation.input.dock', 'settings.section'])
   assert.equal(registrations.length, 2)
   const [composer, settings] = registrations
   assert.equal(composer.options.id, 'xqcify')
-  assert.equal(composer.options.order, 21)
-  assert.equal(composer.options.name, 'conversation.input.right')
-  assert.equal(composer.options.label(), 'xQcify 改写提示词')
+  assert.equal(composer.options.order, 26)
+  assert.equal(composer.options.name, 'conversation.input.dock')
+  assert.equal(composer.options.label(), 'xQcify 提示词工具')
   assert.equal(typeof composer.view, 'function')
   assert.equal(settings.options.id, 'dsh-xqcify')
   assert.equal(settings.options.order, 36)
@@ -338,7 +379,8 @@ test('built client module loads and registers its composer and settings entries 
   assert.notEqual(composer.view, settings.view)
   assert.equal(sandbox.document.head.children.length, 1)
   assert.match(sandbox.document.head.children[0].textContent, /\.dsh-xq-settings\{/)
-  assert.doesNotMatch(sandbox.document.head.children[0].textContent, /\.dsh-xq-dialog\{/)
+  assert.match(sandbox.document.head.children[0].textContent, /\.dsh-xq-dialog\{/)
+  assert.doesNotMatch(sandbox.document.head.children[0].textContent, /\.dsh-xq-slot\{/)
   for (const effect of effects) if (typeof effect.cleanup === 'function') effect.cleanup()
   assert.equal(sandbox.document.head.children[0].removed, true)
 })
@@ -347,6 +389,82 @@ test('build is reproducible from vendored sources', () => {
   const result = require('node:child_process').spawnSync(process.execPath, ['scripts/build.mjs', '--check'], { cwd: root, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr || result.stdout)
   assert.match(result.stdout, /up to date/)
+})
+
+async function testAsync(name, fn) {
+  try {
+    await fn()
+    passed += 1
+    console.log(`ok ${passed} - ${name}`)
+  } catch (error) {
+    console.error(`not ok - ${name}`)
+    throw error
+  }
+}
+
+await testAsync('local ESM engine exposes the v2.0.0 API and rewrites locally', async () => {
+  const local = await import(new URL('../lib/local-engine.js', import.meta.url))
+  assert.equal(typeof local.rewrite, 'function')
+  assert.equal(typeof local.createRewriter, 'function')
+  assert.equal(local.scenes.length, 23)
+  const input = '优化登录页，首屏必须在 2 秒内出来，不要改接口。'
+  const output = local.createRewriter()(input, { tier: 'live', stt: false })
+  assert.ok(isSubsequence(input, output))
+  assert.ok(output.includes('2 秒'))
+})
+
+await testAsync('host entry registers two Skills and a protected xQcify API route', async () => {
+  const host = await import(new URL('../index.js', import.meta.url))
+  assert.equal(host.name, 'dsh-xqcify')
+  assert.equal(typeof host.apply, 'function')
+
+  const providers = []
+  const routes = []
+  const cleanups = []
+  const ctx = {
+    effect(callback) {
+      const cleanup = callback()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+      return cleanup
+    },
+    inject(deps, callback) {
+      assert.ok(Array.isArray(deps) && deps.length > 0)
+      callback(ctx)
+    },
+    get(key) {
+      if (key === 'skills') return ctx.skills
+      if (key === 'webServer') return ctx.webServer
+      return undefined
+    },
+    skills: {
+      registerProvider(create) {
+        providers.push(create({ signal: new AbortController().signal, invalidate() {} }))
+        return () => {}
+      },
+    },
+    webServer: {
+      register(route) {
+        routes.push(route)
+        return () => {}
+      },
+    },
+  }
+  host.apply(ctx, {})
+  assert.equal(providers.length, 1)
+  assert.equal(routes.length, 1)
+  assert.equal(routes[0].kind, 'prefix')
+  assert.equal(routes[0].path, '/xqcify/api')
+  assert.equal(routes[0].auth, 'required')
+  assert.equal(typeof routes[0].handler, 'function')
+
+  const listed = await providers[0].list({})
+  assert.deepEqual(listed.map(item => item.name).sort(), ['xqc-persona', 'xqc-prompt-rewrite'])
+  for (const item of listed) {
+    const definition = await providers[0].get(item, {})
+    assert.equal(definition.name, item.name)
+    assert.ok(definition.content.length > 200)
+  }
+  for (const cleanup of cleanups) cleanup()
 })
 
 console.log(`\n${passed} tests passed`)

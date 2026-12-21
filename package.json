@@ -1,13 +1,15 @@
 {
   "name": "dsh-xqcify",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Adds an xQcify button to the DeepSeek Harness composer for locally rewriting a prompt with the xQcify v2.0.0 rule engine.",
+  "description": "All-in-one xQcify plugin for DeepSeek Harness: direct local prompt rewriting, optional Skill-powered AI rewrite with a dedicated model picker, and built-in xQc persona and prompt-rewrite Skills.",
   "type": "module",
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./engine": "./lib/local-engine.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
@@ -21,6 +23,8 @@
     "src",
     "scripts",
     "vendor",
+    "lib",
+    "skills",
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
@@ -37,7 +41,10 @@
     "prompt",
     "xqcify",
     "prompt-rewriter",
-    "composer"
+    "composer",
+    "skills",
+    "xqc-persona",
+    "ai-rewrite"
   ],
   "license": "MIT",
   "homepage": "https://github.com/kamuhds/dsh-xqcify#readme",
@@ -49,6 +56,7 @@
     "url": "https://github.com/kamuhds/dsh-xqcify/issues"
   },
   "engines": {
+    "node": ">=20",
     "dsh": "^0.3.0-rc.2"
   },
   "dsh": {
@@ -60,8 +68,10 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
-    }
+    },
+    "manifestVersion": 1
   }
 }

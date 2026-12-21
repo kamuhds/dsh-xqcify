@@ -1262,72 +1262,212 @@ const xqcifyEngine = xqcifyEngineModule.exports;
 
     const NS = 'dsh-xqcify'
     const PREFS_KEY = 'dsh-xqcify:prefs'
+    const LEGACY_SUITE_PREFS_KEY = 'dsh-xqc-suite:settings'
     const PREFS_EVENT = 'dsh-xqcify:prefs-changed'
+    const API_ROUTE = '/xqcify/api'
     const CONVERSATION_STORAGE_PREFIX = 'dsh.conversation.'
     const TIER_ORDER = ['steady', 'live', 'rage128']
+    const LANG_ORDER = ['auto', 'zh', 'en']
     const BUSY_PHASES = ['submitting', 'adjudicating', 'sending']
     const ZERO_WIDTH_RE = /\u200B/g
-    const DEFAULT_PREFS = { tier: 'live', stt: true }
+    const PERSONA_PREFIX_RE = /^\s*\/xqc-persona(?:\s+|$)/
+    const HOST_TIMEOUT_FALLBACK_MS = 60000
+    const MIN_TIMEOUT_MS = 5000
+    const MAX_TIMEOUT_MS = 300000
+    const DEFAULT_PREFS = {
+      enabled: true,
+      tier: 'live',
+      stt: true,
+      provider: '',
+      model: '',
+      lang: 'auto',
+      roleEnhance: true,
+      timeoutMs: null,
+    }
 
     const LOCALES = {
       zh: {
-        'button.label': 'xQcify 改写提示词',
-        'button.rewriteTitle': '用 xQcify 改写提示词（{tier} · {stt}）',
-        'button.undo': '撤销 xQcify 改写',
-        'button.busy': '输入框正忙，等当前提交完成后再试。',
-        'button.protected': '当前草稿含引用块、@ 引用、附件或命令，或无法核对结构；xQcify 不会直接改写。',
-        'button.empty': '先输入提示词，再点这里改写。',
-        'button.dismiss': '关闭提示',
-        'field.style': '语气档位',
-        'field.styleHint': '工具栏按钮会按这个档位直接改写当前草稿。',
-        'field.stt': 'STT 语音误识别梗',
-        'field.sttHint': '遇到匹配词时，补一段故意听错的语音识别梗。',
+        'button.label': 'xQcify 提示词工具',
+        'btn.quick': '⚡ 快捷改写',
+        'btn.quickTitle': '用 xQcify 改写当前提示词（{tier} · {stt}）',
+        'btn.llm': '✨ AI 改写',
+        'btn.cancel': '⏳ 取消改写',
+        'btn.restore': '↩ 还原原文',
+        'btn.fallback': '改用快捷改写',
+        'btn.persona': '🎭 xQc 角色',
+        'btn.personaActive': '🎭 角色已启用',
+        'btn.llmTitle': '用模型按 xQc 规则改写：{model}',
+        'btn.llmTitleDefault': '使用当前默认模型按 xQc 规则改写（可在设置中指定专用模型）',
+        'btn.busy': '输入框正忙，等当前提交完成后再试。',
+        'btn.protected': '当前草稿含引用块、@ 引用、附件或命令，或无法核对结构；xQcify 不会直接改写。',
+        'btn.empty': '先输入提示词，再点这里改写。',
+        'notice.empty': '请先在输入框输入提示词',
+        'notice.cancelled': '已取消本次 AI 改写',
+        'dialog.title': 'AI xQcify 改写预览',
+        'dialog.subtitle': '模型：{model} · 基于 {skills}',
+        'dialog.original': '原文',
+        'dialog.rewritten': '改写后',
+        'dialog.replace': '替换到输入框',
+        'dialog.reroll': '重新生成',
+        'dialog.close': '关闭',
+        'dialog.pending': '正在生成…',
+        'dialog.error': '改写失败：{message}',
         'tier.steady.label': 'Steady',
         'tier.steady.desc': '克制、直接，少整活。',
         'tier.live.label': 'Live',
         'tier.live.desc': '默认档，有梗但收得住。',
         'tier.rage128.label': 'Rage128',
         'tier.rage128.desc': '火力全开，128% 的戏。',
+        'lang.auto': '自动',
+        'lang.zh': '中文',
+        'lang.en': 'EN',
         'badge.sttOn': 'STT 开',
         'badge.sttOff': 'STT 关',
+        'field.style': '语气档位',
+        'field.styleHint': '快捷改写和 AI 改写都使用这个档位。',
+        'field.stt': 'STT 语音误识别梗',
+        'field.sttHint': '遇到匹配词时，补一段故意听错的语音识别梗。',
         'settings.nav': 'xQcify',
-        'settings.title': 'xQcify 提示词改写',
-        'settings.desc': '设置工具栏 xQcify 按钮的改写方式。更改会立即保存，并用于下一次点击。',
-        'settings.note': '工具栏按钮现在会直接改写输入框草稿，不再弹出配置窗口。若草稿包含引用块、@ 引用、附件或命令，或无法核对草稿结构，按钮会禁用以保护内容。',
-        'settings.autoSave': '更改会自动保存在此浏览器中。',
+        'settings.title': 'xQcify 提示词套件',
+        'settings.desc': '配置快捷改写、AI 改写专用模型和内置 Skills。工具栏只保留动作按钮，配置都在这里。',
+        'settings.toolbarTitle': '输入框工具栏',
+        'settings.enabled': '启用 xQcify 工具栏',
+        'settings.enabledHint': '关闭后仅隐藏工具栏；两个内置 Skill 仍可在任意会话中通过斜杠命令使用。',
+        'settings.quickTitle': '快捷改写',
+        'settings.quickHint': '完全本地运行，不调用模型。',
+        'settings.aiTitle': 'AI 改写',
+        'settings.aiDesc': '使用指定模型和内置 xQc 规则改写当前草稿；AI 改写会把当前草稿发送给该模型。',
+        'settings.modelTitle': 'AI 改写专用模型',
+        'settings.modelCustom': '指定专用模型（不勾选则跟随当前默认模型）',
+        'settings.modelPick': '请选择模型（留空则不指定）',
+        'settings.modelManual': '手动填写 provider 与模型 ID',
+        'settings.modelCurrent': '当前已保存：{provider} / {model}（不在可用列表中）',
+        'settings.modelsLoading': '正在读取可用模型列表…',
+        'settings.modelsFailed': '未能读取模型列表，请手动填写 provider 与模型 ID',
+        'settings.modelsEmpty': '当前没有可枚举的模型，请手动填写 provider 与模型 ID',
+        'settings.modelsRetry': '重试读取',
+        'settings.modelsPartial': '以下提供方暂时无法枚举：{names}',
+        'settings.providerPlaceholder': '提供方 provider（如 wb、deepseek-official）',
+        'settings.modelPlaceholder': '模型 ID（如 deepseek-v4.1-flash、hy4flash-free）',
+        'settings.modelRequired': '勾选指定模型后，请同时填写 provider 与模型 ID',
+        'settings.modelHint': '推荐指定响应快、低延迟的模型专职做 xQc 改写，避免影响主会话模型。',
+        'settings.roleTitle': 'Skill 融合与默认参数',
+        'settings.roleEnhance': 'AI 改写融合 xQc 角色 Skill（xqc-persona）',
+        'settings.roleEnhanceHint': '开启后会同时参考 xqc-persona 的督工视角与语言 DNA，再叠加 xqc-prompt-rewrite 的保真改写规则。',
+        'settings.defaultTier': '默认语气档',
+        'settings.defaultLang': 'AI 改写输出语言',
+        'settings.defaultLangHint': '自动：跟随原提示词；中文/EN：强制主要语言。',
+        'settings.timeoutTitle': 'AI 改写超时时间（秒）',
+        'settings.timeoutPlaceholder': '留空跟随宿主默认值',
+        'settings.timeoutHint': '默认 {seconds} 秒，允许范围 {min}–{max} 秒。',
+        'settings.timeoutInvalid': '超时时间必须是大于 0 的数字。',
+        'settings.skillsTitle': '内置 Skills',
+        'settings.skillsDesc': '插件通过 ctx.skills 自动注册以下 Skill，在任意会话中可通过斜杠命令唤起：',
+        'settings.skillPersona': '/xqc-persona — 切换为 xQc 直播间技术督工角色对话 / Code Review / 评审',
+        'settings.skillRewrite': '/xqc-prompt-rewrite — 蒸馏版 xQc 提示词改写（适合主会话或轻量只读子代理）',
+        'settings.save': '保存设置',
+        'settings.saved': '已保存',
+        'settings.saveFailed': '保存失败：浏览器本地存储不可用。',
+        'settings.storageHint': '设置保存在当前浏览器/桌面端本地存储中，重启或重装插件不会丢失。',
+        'settings.close': '关闭',
+        'settings.note': '工具栏不再显示语气档、STT 或语言开关；这些配置只在本页修改。快捷改写完全本地运行；AI 改写给所选模型发送当前草稿。',
         'error.rewrite': '改写失败：{message}',
-        'error.undo': '撤销失败：{message}',
-        'footer.local': '在浏览器本地运行，不调用模型。',
+        'error.undo': '还原失败：{message}',
+        'error.persona': '切换角色失败：{message}',
+        'error.draftChanged': '当前草稿已变化，无法应用这份预览。',
+        'footer.local': '快捷改写：本地运行，不调用模型。AI 改写：使用你配置的模型。',
         'footer.version': 'xQcify v2.0.0 规则引擎',
       },
       en: {
-        'button.label': 'xQcify prompt rewriter',
-        'button.rewriteTitle': 'Rewrite prompt with xQcify ({tier} · {stt})',
-        'button.undo': 'Undo xQcify',
-        'button.busy': 'The composer is busy. Wait for the current submission to finish.',
-        'button.protected': 'This draft contains a quote, reference chip, attachment, or command, or its plain-text state could not be verified; xQcify will not rewrite it in place.',
-        'button.empty': 'Write a prompt first, then click here to rewrite it.',
-        'button.dismiss': 'Dismiss',
-        'field.style': 'Energy',
-        'field.styleHint': 'The toolbar button rewrites the current draft directly at this energy.',
-        'field.stt': 'STT xQcnese',
-        'field.sttHint': 'When a matching term appears, add a misheard voice-to-text gag.',
+        'button.label': 'xQcify prompt tools',
+        'btn.quick': '⚡ Quick xQcify',
+        'btn.quickTitle': 'Rewrite the current prompt with xQcify ({tier} · {stt})',
+        'btn.llm': '✨ AI rewrite',
+        'btn.cancel': '⏳ Cancel',
+        'btn.restore': '↩ Restore',
+        'btn.fallback': 'Use Quick xQcify',
+        'btn.persona': '🎭 xQc persona',
+        'btn.personaActive': '🎭 Persona on',
+        'btn.llmTitle': 'Rewrite with xQc rules via: {model}',
+        'btn.llmTitleDefault': 'Rewrite with xQc rules via the default model (pin a model in Settings)',
+        'btn.busy': 'The composer is busy. Wait for the current submission to finish.',
+        'btn.protected': 'This draft contains a quote, reference chip, attachment, or command, or its plain-text state could not be verified; xQcify will not rewrite it in place.',
+        'btn.empty': 'Write a prompt first, then click here to rewrite it.',
+        'notice.empty': 'Enter a prompt draft first',
+        'notice.cancelled': 'AI rewrite cancelled',
+        'dialog.title': 'AI xQcify rewrite preview',
+        'dialog.subtitle': 'Model: {model} · Skills: {skills}',
+        'dialog.original': 'Original',
+        'dialog.rewritten': 'Rewritten',
+        'dialog.replace': 'Replace draft',
+        'dialog.reroll': 'Regenerate',
+        'dialog.close': 'Close',
+        'dialog.pending': 'Generating…',
+        'dialog.error': 'Rewrite failed: {message}',
         'tier.steady.label': 'Steady',
         'tier.steady.desc': 'Calm, direct, minimal chaos.',
         'tier.live.label': 'Live',
         'tier.live.desc': 'Default energy: specific and playful.',
         'tier.rage128.label': 'Rage128',
         'tier.rage128.desc': 'Maximum volume. Full throttle.',
+        'lang.auto': 'Auto',
+        'lang.zh': '中文',
+        'lang.en': 'EN',
         'badge.sttOn': 'STT on',
         'badge.sttOff': 'STT off',
+        'field.style': 'Energy',
+        'field.styleHint': 'Both Quick xQcify and AI rewrite use this energy.',
+        'field.stt': 'STT xQcnese',
+        'field.sttHint': 'When a matching term appears, add a misheard voice-to-text gag.',
         'settings.nav': 'xQcify',
-        'settings.title': 'xQcify prompt rewriter',
-        'settings.desc': 'Choose how the xQcify toolbar button rewrites your prompt. Changes are saved immediately and apply to the next click.',
-        'settings.note': 'The toolbar button now rewrites the composer draft directly instead of opening a configuration dialog. It is disabled when the draft contains a quote, reference chip, attachment, or command, or when its structure cannot be verified.',
-        'settings.autoSave': 'Changes are saved automatically in this browser.',
+        'settings.title': 'xQcify prompt suite',
+        'settings.desc': 'Configure quick rewriting, the dedicated AI rewrite model, and the built-in Skills. The toolbar contains actions only; configuration lives here.',
+        'settings.toolbarTitle': 'Composer toolbar',
+        'settings.enabled': 'Enable the xQcify toolbar',
+        'settings.enabledHint': 'When disabled, only the toolbar is hidden; both built-in Skills remain available through slash commands in any session.',
+        'settings.quickTitle': 'Quick rewrite',
+        'settings.quickHint': 'Runs entirely in your browser. No model call.',
+        'settings.aiTitle': 'AI rewrite',
+        'settings.aiDesc': 'Uses the designated model and the built-in xQc rules to rewrite the current draft. AI rewrite sends the current draft to that model.',
+        'settings.modelTitle': 'Dedicated AI rewrite model',
+        'settings.modelCustom': 'Pin a specific model (unchecked follows the active default model)',
+        'settings.modelPick': 'Select a model (leave blank for default)',
+        'settings.modelManual': 'Enter provider and model ID manually',
+        'settings.modelCurrent': 'Currently saved: {provider} / {model} (not in the available list)',
+        'settings.modelsLoading': 'Loading available models…',
+        'settings.modelsFailed': 'Failed to load the model catalog — enter provider and model ID manually',
+        'settings.modelsEmpty': 'No models are currently enumerable — enter provider and model ID manually',
+        'settings.modelsRetry': 'Retry',
+        'settings.modelsPartial': 'Providers unavailable: {names}',
+        'settings.providerPlaceholder': 'Provider (e.g. wb, deepseek-official)',
+        'settings.modelPlaceholder': 'Model ID (e.g. deepseek-v4.1-flash, hy4flash-free)',
+        'settings.modelRequired': 'Enter both provider and model ID when pinning a model',
+        'settings.modelHint': 'Pin a fast model dedicated to xQc rewriting without changing your main session model.',
+        'settings.roleTitle': 'Skill blending & defaults',
+        'settings.roleEnhance': 'Blend the xQc persona Skill (xqc-persona) during AI rewrite',
+        'settings.roleEnhanceHint': 'Adds xqc-persona voice DNA and QA mindset alongside xqc-prompt-rewrite guardrails.',
+        'settings.defaultTier': 'Default energy',
+        'settings.defaultLang': 'AI rewrite output language',
+        'settings.defaultLangHint': 'Auto follows the original prompt; Chinese/EN forces the main language.',
+        'settings.timeoutTitle': 'AI rewrite timeout (seconds)',
+        'settings.timeoutPlaceholder': 'Empty follows the host default',
+        'settings.timeoutHint': 'Default {seconds}s; allowed range {min}–{max}s.',
+        'settings.timeoutInvalid': 'Timeout must be a number greater than 0.',
+        'settings.skillsTitle': 'Built-in Skills',
+        'settings.skillsDesc': 'Registered automatically via ctx.skills and invocable through slash commands in any session:',
+        'settings.skillPersona': '/xqc-persona — Switch to the xQc livestream tech-lead persona for coding, Code Review, or QA',
+        'settings.skillRewrite': '/xqc-prompt-rewrite — Distilled xQc prompt rewriter (for the main session or a lightweight read-only subagent)',
+        'settings.save': 'Save settings',
+        'settings.saved': 'Saved',
+        'settings.saveFailed': 'Could not save: browser local storage is unavailable.',
+        'settings.storageHint': 'Stored in local browser/desktop storage; persists across restarts and reinstalls.',
+        'settings.close': 'Close',
+        'settings.note': 'The toolbar no longer shows energy, STT, or language switches; change those settings here. Quick rewrite runs entirely locally; AI rewrite sends the current draft to the selected model.',
         'error.rewrite': 'Could not rewrite the prompt: {message}',
-        'error.undo': 'Could not undo: {message}',
-        'footer.local': 'Runs locally in your browser. No model call.',
+        'error.undo': 'Could not restore: {message}',
+        'error.persona': 'Could not toggle the persona: {message}',
+        'error.draftChanged': 'The current draft changed, so this preview can no longer be applied.',
+        'footer.local': 'Quick rewrite: local, no model call. AI rewrite: uses the model you configure.',
         'footer.version': 'xQcify v2.0.0 rule engine',
       },
     }
@@ -1365,27 +1505,48 @@ const xqcifyEngine = xqcifyEngineModule.exports;
       return text
     }
 
+    function normalizePrefs(parsed) {
+      const source = parsed && typeof parsed === 'object' ? parsed : {}
+      const rawTier = source.tier ?? source.defaultTier
+      const rawStt = source.stt ?? source.defaultStt
+      const rawLang = source.lang ?? source.defaultLang
+      let timeoutMs = null
+      if (typeof source.timeoutMs === 'number' && Number.isFinite(source.timeoutMs) && source.timeoutMs > 0) {
+        timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(source.timeoutMs)))
+      }
+      return {
+        enabled: source.enabled !== false,
+        tier: TIER_ORDER.indexOf(rawTier) !== -1 ? rawTier : DEFAULT_PREFS.tier,
+        stt: typeof rawStt === 'boolean' ? rawStt : DEFAULT_PREFS.stt,
+        provider: typeof source.provider === 'string' ? source.provider.trim() : '',
+        model: typeof source.model === 'string' ? source.model.trim() : '',
+        lang: LANG_ORDER.indexOf(rawLang) !== -1 ? rawLang : DEFAULT_PREFS.lang,
+        roleEnhance: source.roleEnhance !== false,
+        timeoutMs,
+      }
+    }
+
     function loadPrefs() {
       try {
-        const raw = window.localStorage.getItem(PREFS_KEY)
+        const raw = window.localStorage.getItem(PREFS_KEY) || window.localStorage.getItem(LEGACY_SUITE_PREFS_KEY)
         if (!raw) return { ...DEFAULT_PREFS }
-        const parsed = JSON.parse(raw)
-        return {
-          tier: TIER_ORDER.indexOf(parsed && parsed.tier) !== -1 ? parsed.tier : DEFAULT_PREFS.tier,
-          stt: typeof (parsed && parsed.stt) === 'boolean' ? parsed.stt : DEFAULT_PREFS.stt,
-        }
+        return normalizePrefs(JSON.parse(raw))
       } catch (_error) {
         return { ...DEFAULT_PREFS }
       }
     }
 
     function savePrefs(prefs) {
+      const next = normalizePrefs(prefs)
       try {
-        window.localStorage.setItem(PREFS_KEY, JSON.stringify({ tier: prefs.tier, stt: prefs.stt }))
-      } catch (_error) { /* preferences are optional */ }
+        window.localStorage.setItem(PREFS_KEY, JSON.stringify(next))
+      } catch (_error) {
+        return false
+      }
       try {
         window.dispatchEvent(new Event(PREFS_EVENT))
-      } catch (_error) { /* keep the in-memory update */ }
+      } catch (_error) { /* the value is saved even if no listener is available */ }
+      return true
     }
 
     function cleanText(value) {
@@ -1422,6 +1583,46 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         : String(error || 'Unknown error')
     }
 
+    function stripPersonaPrefix(text) {
+      return text.replace(PERSONA_PREFIX_RE, '')
+    }
+
+    function randomRequestId() {
+      try {
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID()
+      } catch (_error) { /* ignore */ }
+      return 'xqcify-' + Date.now() + '-' + Math.random().toString(36).slice(2)
+    }
+
+    function postApi(subPath, payload) {
+      return fetch(API_ROUTE + subPath, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+      }).then(res => res.json().then(data => ({ res, data })))
+    }
+
+    function callRewriteApi(payload) {
+      return postApi('/rewrite', payload)
+        .then(({ res, data }) => {
+          if (res.ok && data && data.ok && data.value) {
+            return { ok: true, value: data.value, requestId: data.requestId || payload.requestId }
+          }
+          const msg = (data && data.error && data.error.message) || ('HTTP ' + res.status)
+          return {
+            ok: false,
+            code: (data && data.code) || 'unknown',
+            error: { message: msg },
+          }
+        })
+        .catch(error => ({
+          ok: false,
+          code: 'network_error',
+          error: { message: errorMessage(error) },
+        }))
+    }
+
     function Glyph({ size = 18 }) {
       return h('svg', {
         width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true,
@@ -1433,20 +1634,6 @@ const xqcifyEngine = xqcifyEngineModule.exports;
       h('path', {
         d: 'M13.4 7.2 9.4 12.2h3l-1.1 4.5 4.2-5.4h-3.1l1-4.1Z',
         fill: 'currentColor',
-      }))
-    }
-
-    function UndoGlyph({ size = 15 }) {
-      return h('svg', {
-        width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true,
-      },
-      h('path', {
-        d: 'M3 7.5h6.2a3.3 3.3 0 0 1 0 6.6H7',
-        stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
-      }),
-      h('path', {
-        d: 'M5.4 4.8 3 7.5l2.4 2.6',
-        stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
       }))
     }
 
@@ -1467,6 +1654,18 @@ const xqcifyEngine = xqcifyEngineModule.exports;
       || (state.attachmentIds && state.attachmentIds.length)
       || state.claim,
     )
+
+    function ToggleSwitch({ checked, onChange, label, disabled }) {
+      return h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': checked,
+        'aria-label': label,
+        className: 'dsh-xq-switch' + (checked ? ' is-on' : ''),
+        disabled: Boolean(disabled),
+        onClick: () => onChange(!checked),
+      }, h('span', { className: 'dsh-xq-knob' }))
+    }
 
     function TierSelector({ value, onChange }) {
       const onKeyDown = useCallback((event) => {
@@ -1502,27 +1701,242 @@ const xqcifyEngine = xqcifyEngineModule.exports;
       )))
     }
 
-    function XQcifySettings() {
-      const [prefs, setPrefs] = useState(loadPrefs)
+    function toSettingsForm(prefs) {
+      return {
+        enabled: prefs.enabled,
+        custom: Boolean(prefs.model || prefs.provider),
+        manual: false,
+        provider: prefs.provider,
+        model: prefs.model,
+        tier: prefs.tier,
+        stt: prefs.stt,
+        lang: prefs.lang,
+        roleEnhance: prefs.roleEnhance,
+        timeoutSeconds: prefs.timeoutMs === null ? '' : String(Math.round(prefs.timeoutMs / 1000)),
+      }
+    }
+
+    function XQcifySettings(props) {
+      const [form, setForm] = useState(() => toSettingsForm(loadPrefs()))
+      const [saved, setSaved] = useState(false)
+      const [saveError, setSaveError] = useState(null)
+      const [catalog, setCatalog] = useState({ state: 'loading', groups: [], failures: [] })
+      const [bounds, setBounds] = useState(null)
+      const savedTimerRef = useRef(null)
+
+      const patch = useCallback((next) => {
+        setForm(prev => ({ ...prev, ...next }))
+        setSaveError(null)
+      }, [])
+
+      const loadCatalog = useCallback(() => {
+        setCatalog({ state: 'loading', groups: [], failures: [] })
+        postApi('/models', {})
+          .then(({ res, data }) => {
+            if (!res.ok || !data || data.ok !== true) throw new Error('model catalog unavailable')
+            const groups = Array.isArray(data.groups) ? data.groups : []
+            setCatalog({
+              state: groups.length > 0 ? 'ready' : 'empty',
+              groups,
+              failures: Array.isArray(data.failures) ? data.failures : [],
+            })
+          })
+          .catch(() => setCatalog({ state: 'failed', groups: [], failures: [] }))
+      }, [])
 
       useEffect(() => {
-        const refresh = () => setPrefs(loadPrefs())
+        let alive = true
+        postApi('/models', {})
+          .then(({ res, data }) => {
+            if (!alive) return
+            if (!res.ok || !data || data.ok !== true) throw new Error('model catalog unavailable')
+            const groups = Array.isArray(data.groups) ? data.groups : []
+            setCatalog({
+              state: groups.length > 0 ? 'ready' : 'empty',
+              groups,
+              failures: Array.isArray(data.failures) ? data.failures : [],
+            })
+          })
+          .catch(() => {
+            if (alive) setCatalog({ state: 'failed', groups: [], failures: [] })
+          })
+
+        postApi('/config', {})
+          .then(({ res, data }) => {
+            if (!alive || !res.ok || !data || data.ok !== true) return
+            setBounds({
+              host: typeof data.timeoutMs === 'number' ? data.timeoutMs : HOST_TIMEOUT_FALLBACK_MS,
+              min: typeof data.minTimeoutMs === 'number' ? data.minTimeoutMs : MIN_TIMEOUT_MS,
+              max: typeof data.maxTimeoutMs === 'number' ? data.maxTimeoutMs : MAX_TIMEOUT_MS,
+            })
+          })
+          .catch(() => { /* keep fallback bounds */ })
+
+        return () => { alive = false }
+      }, [])
+
+      useEffect(() => {
+        const refresh = () => setForm(toSettingsForm(loadPrefs()))
         window.addEventListener('storage', refresh)
-        return () => { window.removeEventListener('storage', refresh) }
+        window.addEventListener(PREFS_EVENT, refresh)
+        return () => {
+          window.removeEventListener('storage', refresh)
+          window.removeEventListener(PREFS_EVENT, refresh)
+        }
       }, [])
 
-      const updateTier = useCallback((tier) => {
-        const next = { ...loadPrefs(), tier }
-        setPrefs(next)
-        savePrefs(next)
+      useEffect(() => () => {
+        if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current)
       }, [])
 
-      const toggleStt = useCallback(() => {
-        const current = loadPrefs()
-        const next = { ...current, stt: !current.stt }
-        setPrefs(next)
-        savePrefs(next)
-      }, [])
+      const modelMissing = form.custom
+        && (!String(form.provider || '').trim() || !String(form.model || '').trim())
+
+      const flatModels = []
+      for (const group of catalog.groups) {
+        for (const entry of (group.models || [])) {
+          if (entry && typeof entry.id === 'string') flatModels.push({ provider: group.id, model: entry.id })
+        }
+      }
+      const currentInCatalog = flatModels.some(entry => entry.provider === form.provider && entry.model === form.model)
+      const pickValue = form.manual
+        ? '__manual__'
+        : (form.model ? JSON.stringify([form.provider || '', form.model]) : '')
+      const showManual = form.manual || catalog.state !== 'ready'
+
+      const onPick = useCallback((raw) => {
+        if (raw === '__manual__') {
+          patch({ manual: true })
+          return
+        }
+        if (raw === '') {
+          patch({ manual: false, provider: '', model: '' })
+          return
+        }
+        try {
+          const arr = JSON.parse(raw)
+          patch({ manual: false, provider: String(arr[0] || ''), model: String(arr[1] || '') })
+        } catch (_error) {
+          patch({ manual: true })
+        }
+      }, [patch])
+
+      const submit = useCallback(() => {
+        if (modelMissing) {
+          setSaveError(t('settings.modelRequired'))
+          return
+        }
+
+        let timeoutMs = null
+        if (form.timeoutSeconds !== '' && form.timeoutSeconds !== null) {
+          const seconds = Number(form.timeoutSeconds)
+          if (!Number.isFinite(seconds) || seconds <= 0) {
+            setSaveError(t('settings.timeoutInvalid'))
+            return
+          }
+          const lo = bounds ? bounds.min : MIN_TIMEOUT_MS
+          const hi = bounds ? bounds.max : MAX_TIMEOUT_MS
+          const clamped = Math.min(hi, Math.max(lo, Math.round(seconds * 1000)))
+          timeoutMs = clamped
+          setForm(prev => ({ ...prev, timeoutSeconds: String(Math.round(clamped / 1000)) }))
+        }
+
+        const next = {
+          enabled: form.enabled !== false,
+          tier: form.tier,
+          stt: form.stt !== false,
+          provider: form.custom ? String(form.provider || '').trim() : '',
+          model: form.custom ? String(form.model || '').trim() : '',
+          lang: form.lang,
+          roleEnhance: form.roleEnhance !== false,
+          timeoutMs,
+        }
+
+        if (!savePrefs(next)) {
+          setSaveError(t('settings.saveFailed'))
+          return
+        }
+        setForm(toSettingsForm(next))
+        setSaveError(null)
+        setSaved(true)
+        if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current)
+        savedTimerRef.current = window.setTimeout(() => setSaved(false), 1600)
+      }, [modelMissing, form, bounds])
+
+      const modelControls = []
+      if (form.custom) {
+        if (catalog.state === 'ready') {
+          const options = [h('option', { key: '__none__', value: '' }, t('settings.modelPick'))]
+          if (form.model && !currentInCatalog) {
+            options.push(h('option', { key: '__current__', value: pickValue }, tf('settings.modelCurrent', {
+              provider: form.provider || '?',
+              model: form.model,
+            })))
+          }
+          for (const group of catalog.groups) {
+            const items = (group.models || [])
+              .filter(entry => entry && typeof entry.id === 'string' && entry.id.length > 0)
+              .map(entry => {
+                const label = entry.name && entry.name !== entry.id ? entry.name + ' (' + entry.id + ')' : entry.id
+                return h('option', {
+                  key: group.id + '/' + entry.id,
+                  value: JSON.stringify([group.id, entry.id]),
+                }, label)
+              })
+            if (items.length > 0) options.push(h('optgroup', { key: group.id, label: group.name || group.id }, items))
+          }
+          options.push(h('option', { key: '__manual__', value: '__manual__' }, t('settings.modelManual')))
+          modelControls.push(h('select', {
+            key: 'pick',
+            className: 'dsh-xq-select',
+            'aria-label': t('settings.modelTitle'),
+            value: pickValue,
+            onChange: event => onPick(event.target.value),
+          }, options))
+          if (catalog.failures.length > 0) {
+            modelControls.push(h('p', { key: 'partial', className: 'dsh-xq-hint' }, tf('settings.modelsPartial', {
+              names: catalog.failures.map(item => item.name || item.id || '?').join('、'),
+            })))
+          }
+        } else if (catalog.state === 'loading') {
+          modelControls.push(h('p', { key: 'loading', className: 'dsh-xq-hint' }, t('settings.modelsLoading')))
+        } else {
+          modelControls.push(h('p', { key: 'catalog-status', className: 'dsh-xq-hint' }, t(catalog.state === 'empty' ? 'settings.modelsEmpty' : 'settings.modelsFailed')))
+          modelControls.push(h('button', {
+            key: 'retry',
+            type: 'button',
+            className: 'dsh-xq-link-button',
+            onClick: loadCatalog,
+          }, t('settings.modelsRetry')))
+        }
+
+        if (showManual) {
+          modelControls.push(h('div', { key: 'manual', className: 'dsh-xq-input-row' },
+            h('input', {
+              className: 'dsh-xq-input',
+              type: 'text',
+              'aria-label': t('settings.providerPlaceholder'),
+              placeholder: t('settings.providerPlaceholder'),
+              value: form.provider || '',
+              onChange: event => patch({ provider: event.target.value }),
+            }),
+            h('input', {
+              className: 'dsh-xq-input',
+              type: 'text',
+              'aria-label': t('settings.modelPlaceholder'),
+              placeholder: t('settings.modelPlaceholder'),
+              value: form.model || '',
+              onChange: event => patch({ model: event.target.value }),
+            }),
+          ))
+        }
+      }
+
+      const timeoutHint = tf('settings.timeoutHint', {
+        seconds: Math.round((bounds ? bounds.host : HOST_TIMEOUT_FALLBACK_MS) / 1000),
+        min: Math.round((bounds ? bounds.min : MIN_TIMEOUT_MS) / 1000),
+        max: Math.round((bounds ? bounds.max : MAX_TIMEOUT_MS) / 1000),
+      })
 
       return h('div', { className: 'dsh-xq-settings', 'data-dsh-xqcify': 'settings' },
         h('div', { className: 'dsh-xq-settings-head' },
@@ -1532,37 +1946,136 @@ const xqcifyEngine = xqcifyEngineModule.exports;
             h('p', { className: 'dsh-xq-settings-desc' }, t('settings.desc')),
           ),
         ),
+
         h('section', { className: 'dsh-xq-section' },
           h('div', { className: 'dsh-xq-section-head' },
-            h('div', { className: 'dsh-xq-label' }, t('field.style')),
-            h('div', { className: 'dsh-xq-hint' }, t('field.styleHint')),
+            h('div', { className: 'dsh-xq-label' }, t('settings.toolbarTitle')),
           ),
-          h(TierSelector, { value: prefs.tier, onChange: updateTier }),
-        ),
-        h('div', { className: 'dsh-xq-toggle-row' },
-          h('div', { className: 'dsh-xq-toggle-copy' },
-            h('div', { className: 'dsh-xq-label' }, t('field.stt')),
-            h('div', { className: 'dsh-xq-hint' }, t('field.sttHint')),
+          h('div', { className: 'dsh-xq-toggle-row' },
+            h('div', { className: 'dsh-xq-toggle-copy' },
+              h('div', { className: 'dsh-xq-label' }, t('settings.enabled')),
+              h('div', { className: 'dsh-xq-hint' }, t('settings.enabledHint')),
+            ),
+            h(ToggleSwitch, {
+              checked: form.enabled !== false,
+              label: t('settings.enabled'),
+              onChange: checked => patch({ enabled: checked }),
+            }),
           ),
-          h('button', {
-            type: 'button',
-            role: 'switch',
-            'aria-checked': prefs.stt,
-            'aria-label': t('field.stt'),
-            className: 'dsh-xq-switch' + (prefs.stt ? ' is-on' : ''),
-            onClick: toggleStt,
-          }, h('span', { className: 'dsh-xq-knob' })),
         ),
+
+        h('section', { className: 'dsh-xq-section' },
+          h('div', { className: 'dsh-xq-section-head' },
+            h('div', { className: 'dsh-xq-label' }, t('settings.quickTitle')),
+            h('div', { className: 'dsh-xq-hint' }, t('settings.quickHint')),
+          ),
+          h(TierSelector, { value: form.tier, onChange: tier => patch({ tier }) }),
+          h('div', { className: 'dsh-xq-toggle-row' },
+            h('div', { className: 'dsh-xq-toggle-copy' },
+              h('div', { className: 'dsh-xq-label' }, t('field.stt')),
+              h('div', { className: 'dsh-xq-hint' }, t('field.sttHint')),
+            ),
+            h(ToggleSwitch, {
+              checked: form.stt !== false,
+              label: t('field.stt'),
+              onChange: checked => patch({ stt: checked }),
+            }),
+          ),
+        ),
+
+        h('section', { className: 'dsh-xq-section' },
+          h('div', { className: 'dsh-xq-section-head' },
+            h('div', { className: 'dsh-xq-label' }, t('settings.aiTitle')),
+            h('div', { className: 'dsh-xq-hint' }, t('settings.aiDesc')),
+          ),
+          h('div', { className: 'dsh-xq-field' },
+            h('div', { className: 'dsh-xq-toggle-row' },
+              h('div', { className: 'dsh-xq-toggle-copy' },
+                h('div', { className: 'dsh-xq-label' }, t('settings.modelTitle')),
+                h('div', { className: 'dsh-xq-hint' }, t('settings.modelCustom')),
+              ),
+              h(ToggleSwitch, {
+                checked: Boolean(form.custom),
+                label: t('settings.modelCustom'),
+                onChange: checked => patch({ custom: checked }),
+              }),
+            ),
+            modelControls,
+            modelMissing ? h('p', { className: 'dsh-xq-error-text', role: 'alert' }, t('settings.modelRequired')) : null,
+            h('p', { className: 'dsh-xq-hint' }, t('settings.modelHint')),
+          ),
+
+          h('div', { className: 'dsh-xq-toggle-row' },
+            h('div', { className: 'dsh-xq-toggle-copy' },
+              h('div', { className: 'dsh-xq-label' }, t('settings.roleEnhance')),
+              h('div', { className: 'dsh-xq-hint' }, t('settings.roleEnhanceHint')),
+            ),
+            h(ToggleSwitch, {
+              checked: form.roleEnhance !== false,
+              label: t('settings.roleEnhance'),
+              onChange: checked => patch({ roleEnhance: checked }),
+            }),
+          ),
+
+          h('div', { className: 'dsh-xq-field-row' },
+            h('label', { className: 'dsh-xq-label', htmlFor: 'dsh-xq-default-lang' }, t('settings.defaultLang')),
+            h('select', {
+              id: 'dsh-xq-default-lang',
+              className: 'dsh-xq-select',
+              value: form.lang,
+              onChange: event => patch({ lang: event.target.value }),
+            }, LANG_ORDER.map(lang => h('option', { key: lang, value: lang }, t('lang.' + lang)))),
+            h('p', { className: 'dsh-xq-hint' }, t('settings.defaultLangHint')),
+          ),
+
+          h('div', { className: 'dsh-xq-field-row' },
+            h('label', { className: 'dsh-xq-label', htmlFor: 'dsh-xq-timeout' }, t('settings.timeoutTitle')),
+            h('input', {
+              id: 'dsh-xq-timeout',
+              className: 'dsh-xq-input dsh-xq-timeout',
+              type: 'number',
+              min: Math.round((bounds ? bounds.min : MIN_TIMEOUT_MS) / 1000),
+              max: Math.round((bounds ? bounds.max : MAX_TIMEOUT_MS) / 1000),
+              step: 1,
+              placeholder: t('settings.timeoutPlaceholder'),
+              value: form.timeoutSeconds,
+              onChange: event => patch({ timeoutSeconds: event.target.value }),
+            }),
+            h('p', { className: 'dsh-xq-hint' }, timeoutHint),
+          ),
+        ),
+
+        h('section', { className: 'dsh-xq-section' },
+          h('div', { className: 'dsh-xq-section-head' },
+            h('div', { className: 'dsh-xq-label' }, t('settings.skillsTitle')),
+            h('div', { className: 'dsh-xq-hint' }, t('settings.skillsDesc')),
+          ),
+          h('ul', { className: 'dsh-xq-skill-list' },
+            h('li', null, t('settings.skillPersona')),
+            h('li', null, t('settings.skillRewrite')),
+          ),
+        ),
+
         h('p', { className: 'dsh-xq-settings-note' }, t('settings.note')),
+
+        h('div', { className: 'dsh-xq-settings-actions' },
+          h('button', { type: 'button', className: 'dsh-xq-save', disabled: modelMissing, onClick: submit }, t('settings.save')),
+          saved ? h('span', { className: 'dsh-xq-saved', role: 'status' }, t('settings.saved')) : null,
+          saveError ? h('span', { className: 'dsh-xq-error-text', role: 'alert' }, saveError) : null,
+          props && typeof props.close === 'function'
+            ? h('button', { type: 'button', className: 'dsh-xq-link-button', onClick: props.close }, t('settings.close'))
+            : null,
+        ),
+
         h('div', { className: 'dsh-xq-settings-footer' },
-          h('span', null, t('settings.autoSave')),
+          h('span', null, t('settings.storageHint')),
           h('span', null, t('footer.local')),
           h('span', null, t('footer.version')),
         ),
       )
     }
 
-    function XQcifyButton(props) {
+    function XQcifyDock(props) {
       const useInput = props.useInput
       const inputActions = props.inputActions
       const draft = useInput ? useInput(selectDraft) : undefined
@@ -1581,26 +2094,74 @@ const xqcifyEngine = xqcifyEngineModule.exports;
 
       const [prefs, setPrefs] = useState(loadPrefs)
       const [undo, setUndo] = useState(null)
+      const [notice, setNotice] = useState(null)
       const [error, setError] = useState(null)
-      const buttonRef = useRef(null)
+      const [pendingLlm, setPendingLlm] = useState(false)
+      const [llmFailed, setLlmFailed] = useState(false)
+      const [preview, setPreview] = useState(null)
+      const [previewError, setPreviewError] = useState(null)
+
+      const requestIdRef = useRef(null)
+      const pendingBaseRef = useRef(null)
+      const mountedRef = useRef(true)
+      const dialogRef = useRef(null)
+      const replaceRef = useRef(null)
+
+      const abortRequest = useCallback(() => {
+        const rid = requestIdRef.current
+        requestIdRef.current = null
+        pendingBaseRef.current = null
+        if (rid) postApi('/cancel', { requestId: rid }).catch(() => {})
+        setPendingLlm(false)
+      }, [])
+
+      const cancelLlm = useCallback(() => {
+        abortRequest()
+        setNotice(t('notice.cancelled'))
+        setError(null)
+        setLlmFailed(false)
+      }, [abortRequest])
+
+      const closePreview = useCallback(() => {
+        if (pendingLlm) cancelLlm()
+        setPreview(null)
+        setPreviewError(null)
+        setError(null)
+        setLlmFailed(false)
+      }, [pendingLlm, cancelLlm])
 
       useEffect(() => {
+        mountedRef.current = true
+        return () => {
+          mountedRef.current = false
+          const rid = requestIdRef.current
+          requestIdRef.current = null
+          pendingBaseRef.current = null
+          if (rid) postApi('/cancel', { requestId: rid }).catch(() => {})
+        }
+      }, [])
+
+      useEffect(() => {
+        const rid = requestIdRef.current
+        if (rid) postApi('/cancel', { requestId: rid }).catch(() => {})
+        requestIdRef.current = null
+        pendingBaseRef.current = null
         setUndo(null)
+        setNotice(null)
         setError(null)
+        setPendingLlm(false)
+        setLlmFailed(false)
+        setPreview(null)
+        setPreviewError(null)
       }, [props.sessionId])
 
       useEffect(() => {
         if (!undo) return
-        if (undo.sessionId !== props.sessionId) {
+        if (undo.sessionId !== props.sessionId || hasStructuredInput) {
           setUndo(null)
           return
         }
-        if (hasStructuredInput) {
-          setUndo(null)
-          return
-        }
-        if (text === undo.applied || text === undo.previous) return
-        setUndo(null)
+        if (text !== undo.applied) setUndo(null)
       }, [text, props.sessionId, undo, hasStructuredInput])
 
       useEffect(() => {
@@ -1614,110 +2175,422 @@ const xqcifyEngine = xqcifyEngineModule.exports;
       }, [])
 
       useEffect(() => {
-        if (!error) return undefined
-        const timer = window.setTimeout(() => setError(null), 8000)
-        return () => { window.clearTimeout(timer) }
-      }, [error])
+        if (!pendingLlm) return
+        if (pendingBaseRef.current !== null && text !== pendingBaseRef.current) cancelLlm()
+      }, [text, pendingLlm, cancelLlm])
 
-      const blocked = !canWrite || inputBusy || usableText === '' || draftProtected
-      const tierName = t('tier.' + prefs.tier + '.label')
-      const sttLabel = prefs.stt ? t('badge.sttOn') : t('badge.sttOff')
-      const title = inputBusy || !canWrite
-        ? t('button.busy')
-        : draftProtected
-          ? t('button.protected')
-          : usableText === ''
-            ? t('button.empty')
-            : tf('button.rewriteTitle', { tier: tierName, stt: sttLabel })
-      const accessibleLabel = error || title
-      const undoBlocked = !canWrite || inputBusy || Boolean(hasStructuredInput)
-
-      const rewrite = useCallback(() => {
-        if (blocked) return
-        const fresh = loadPrefs()
-        const input = cleanText(text).trim()
-        try {
-          const output = xqcifyEngine.rewrite(input, { tier: fresh.tier, stt: fresh.stt })
-          if (typeof output !== 'string' || output.trim() === '') throw new Error('The rule engine returned an empty result.')
-          const previous = text
-          inputActions.setDraft(output)
-          setUndo({ previous, applied: output, sessionId: props.sessionId })
-          setError(null)
-        } catch (error) {
-          setError(tf('error.rewrite', { message: errorMessage(error) }))
-          console.error('[dsh-xqcify] rewrite failed:', error)
+      useEffect(() => {
+        if (!preview) return
+        if (preview.sessionId !== props.sessionId || text !== preview.baseRaw || draftProtected) {
+          setPreview(null)
+          setPreviewError(t('error.draftChanged'))
+          setError(t('error.draftChanged'))
+          setLlmFailed(false)
         }
-      }, [blocked, text, inputActions, props.sessionId])
+      }, [text, props.sessionId, preview, draftProtected])
 
-      const undoApply = useCallback(() => {
-        if (!undo || undoBlocked) return
-        try {
-          inputActions.setDraft(undo.previous)
-        } catch (error) {
-          setError(tf('error.undo', { message: errorMessage(error) }))
+      useEffect(() => {
+        if (!preview) return undefined
+        const previousFocus = document.activeElement
+        if (replaceRef.current) replaceRef.current.focus()
+        return () => {
+          if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus()
+        }
+      }, [preview])
+
+      useEffect(() => {
+        if (!notice) return undefined
+        const timer = window.setTimeout(() => setNotice(null), 4500)
+        return () => { window.clearTimeout(timer) }
+      }, [notice])
+
+      const writeBlocked = !canWrite || inputBusy || draftProtected
+      const hasText = usableText !== ''
+      const quickDisabled = writeBlocked || !hasText
+      const aiDisabled = !pendingLlm && (writeBlocked || !hasText)
+      const personaActive = PERSONA_PREFIX_RE.test(text)
+      const undoActive = Boolean(undo) && undo.sessionId === props.sessionId && text === undo.applied
+      const restoreDisabled = writeBlocked || !undoActive
+
+      const stateReason = inputBusy || !canWrite
+        ? t('btn.busy')
+        : draftProtected
+          ? t('btn.protected')
+          : !hasText
+            ? t('btn.empty')
+            : ''
+
+      const quickTitle = stateReason || tf('btn.quickTitle', {
+        tier: t('tier.' + prefs.tier + '.label'),
+        stt: prefs.stt ? t('badge.sttOn') : t('badge.sttOff'),
+      })
+      const llmModelTitle = prefs.model
+        ? tf('btn.llmTitle', { model: (prefs.provider ? prefs.provider + ' / ' : '') + prefs.model })
+        : t('btn.llmTitleDefault')
+      const aiTitle = stateReason || llmModelTitle
+
+      const runLocal = useCallback(() => {
+        if (writeBlocked) return
+        const source = text
+        const hasPersona = PERSONA_PREFIX_RE.test(source)
+        const core = hasPersona ? stripPersonaPrefix(source) : source
+        const input = cleanText(core).trim()
+        if (!input) {
+          setError(null)
+          setLlmFailed(false)
+          setNotice(t('notice.empty'))
           return
         }
-        setUndo(null)
+        try {
+          const output = xqcifyEngine.rewrite(input, { tier: prefs.tier, stt: prefs.stt })
+          if (typeof output !== 'string' || output.trim() === '') throw new Error('The rule engine returned an empty result.')
+          const finalText = hasPersona ? '/xqc-persona ' + output : output
+          inputActions.setDraft(finalText)
+          setUndo({ previous: source, applied: finalText, sessionId: props.sessionId })
+          setNotice(null)
+          setError(null)
+          setLlmFailed(false)
+          setPreview(null)
+          setPreviewError(null)
+        } catch (err) {
+          setError(tf('error.rewrite', { message: errorMessage(err) }))
+          console.error('[dsh-xqcify] rewrite failed:', err)
+        }
+      }, [writeBlocked, text, prefs.tier, prefs.stt, inputActions, props.sessionId])
+
+      const requestLlm = useCallback((source, keepPreview) => {
+        if (writeBlocked) return
+        const hasPersona = PERSONA_PREFIX_RE.test(source)
+        const core = hasPersona ? stripPersonaPrefix(source) : source
+        const input = cleanText(core).trim()
+        if (!input) {
+          setError(null)
+          setLlmFailed(false)
+          setNotice(t('notice.empty'))
+          return
+        }
+
+        const rid = randomRequestId()
+        const previous = requestIdRef.current
+        if (previous) postApi('/cancel', { requestId: previous }).catch(() => {})
+        requestIdRef.current = rid
+        pendingBaseRef.current = source
+        setPendingLlm(true)
+        if (!keepPreview) {
+          setPreview(null)
+          setPreviewError(null)
+        }
+        setNotice(null)
         setError(null)
-        const button = buttonRef.current
-        if (button) button.focus()
-      }, [undo, undoBlocked, inputActions])
+        setLlmFailed(false)
+
+        const payload = {
+          text: input,
+          mode: 'llm',
+          tier: prefs.tier,
+          stt: prefs.stt,
+          targetLanguage: prefs.lang,
+          roleEnhance: prefs.roleEnhance !== false,
+          requestId: rid,
+        }
+        if (prefs.model) {
+          payload.model = prefs.model
+          if (prefs.provider) payload.provider = prefs.provider
+        }
+        if (prefs.timeoutMs) payload.timeoutMs = prefs.timeoutMs
+
+        callRewriteApi(payload).then(outcome => {
+          if (!mountedRef.current || requestIdRef.current !== rid) return
+          requestIdRef.current = null
+          pendingBaseRef.current = null
+          setPendingLlm(false)
+          if (!outcome.ok) {
+            if (outcome.code === 'aborted') {
+              setNotice(t('notice.cancelled'))
+              return
+            }
+            setError(tf('dialog.error', { message: outcome.error.message }))
+            setLlmFailed(true)
+            return
+          }
+          const finalText = hasPersona ? '/xqc-persona ' + outcome.value.rewritten : outcome.value.rewritten
+          const modelDesc = (outcome.value.provider ? outcome.value.provider + ' / ' : '') + (outcome.value.model || 'default')
+          const skillsDesc = outcome.value.roleEnhance !== false
+            ? 'xqc-persona + xqc-prompt-rewrite'
+            : 'xqc-prompt-rewrite'
+          setPreview({
+            sessionId: props.sessionId,
+            baseRaw: source,
+            original: source,
+            rewritten: finalText,
+            modelDesc,
+            skillsDesc,
+          })
+          setPreviewError(null)
+          setError(null)
+          setLlmFailed(false)
+        })
+      }, [writeBlocked, prefs, props.sessionId])
+
+      const runLlm = useCallback(() => {
+        if (pendingLlm) {
+          cancelLlm()
+          return
+        }
+        requestLlm(text, false)
+      }, [pendingLlm, cancelLlm, requestLlm, text])
+
+      const reroll = useCallback(() => {
+        if (!preview) return
+        if (pendingLlm) {
+          cancelLlm()
+          return
+        }
+        requestLlm(preview.baseRaw, true)
+      }, [preview, pendingLlm, cancelLlm, requestLlm])
+
+      const handleReplace = useCallback(() => {
+        if (!preview || pendingLlm || writeBlocked) return
+        if (preview.sessionId !== props.sessionId || text !== preview.baseRaw) {
+          setPreviewError(t('error.draftChanged'))
+          return
+        }
+        try {
+          inputActions.setDraft(preview.rewritten)
+          setUndo({ previous: preview.baseRaw, applied: preview.rewritten, sessionId: props.sessionId })
+          setPreview(null)
+          setPreviewError(null)
+          setNotice(null)
+          setError(null)
+          setLlmFailed(false)
+        } catch (err) {
+          setPreviewError(tf('error.rewrite', { message: errorMessage(err) }))
+        }
+      }, [preview, pendingLlm, writeBlocked, props.sessionId, text, inputActions])
+
+      const handleRestore = useCallback(() => {
+        if (!undo || writeBlocked) return
+        if (undo.sessionId !== props.sessionId || text !== undo.applied) return
+        try {
+          inputActions.setDraft(undo.previous)
+          setUndo(null)
+          setPreview(null)
+          setPreviewError(null)
+          setNotice(null)
+          setError(null)
+          setLlmFailed(false)
+        } catch (err) {
+          setError(tf('error.undo', { message: errorMessage(err) }))
+        }
+      }, [undo, writeBlocked, props.sessionId, text, inputActions])
+
+      const togglePersona = useCallback(() => {
+        if (writeBlocked) return
+        const next = personaActive
+          ? text.replace(PERSONA_PREFIX_RE, '')
+          : (text.trim() ? '/xqc-persona ' + text : '/xqc-persona ')
+        try {
+          inputActions.setDraft(next)
+          setUndo(null)
+          setPreview(null)
+          setPreviewError(null)
+          setNotice(null)
+          setError(null)
+          setLlmFailed(false)
+        } catch (err) {
+          setError(tf('error.persona', { message: errorMessage(err) }))
+        }
+      }, [writeBlocked, personaActive, text, inputActions])
+
+      const onDialogKeyDown = useCallback((event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          closePreview()
+          return
+        }
+        if (event.key !== 'Tab' || !dialogRef.current) return
+        const focusable = Array.from(dialogRef.current.querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ))
+        if (focusable.length === 0) return
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }, [closePreview])
+
+      if (!prefs.enabled && !undoActive && !preview && !pendingLlm) return null
+
+      const dialogNode = preview ? h('div', {
+        className: 'dsh-xq-overlay',
+        onClick: event => {
+          if (event.target === event.currentTarget && !pendingLlm) closePreview()
+        },
+      },
+      h('div', {
+        ref: dialogRef,
+        className: 'dsh-xq-dialog',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': 'dsh-xq-dialog-title',
+        'aria-describedby': 'dsh-xq-dialog-subtitle',
+        onKeyDown: onDialogKeyDown,
+      },
+      h('div', { className: 'dsh-xq-dialog-head' },
+        h('div', { className: 'dsh-xq-dialog-title-wrap' },
+          h('h3', { id: 'dsh-xq-dialog-title', className: 'dsh-xq-dialog-title' }, t('dialog.title')),
+          h('p', { id: 'dsh-xq-dialog-subtitle', className: 'dsh-xq-dialog-subtitle' }, tf('dialog.subtitle', {
+            model: preview.modelDesc,
+            skills: preview.skillsDesc,
+          })),
+        ),
+        h('button', {
+          type: 'button',
+          className: 'dsh-xq-dialog-close',
+          onClick: closePreview,
+          'aria-label': t('dialog.close'),
+          title: t('dialog.close'),
+        }, h(CloseGlyph, { size: 14 })),
+      ),
+      h('div', { className: 'dsh-xq-dialog-columns' },
+        h('section', { className: 'dsh-xq-dialog-col' },
+          h('h4', { className: 'dsh-xq-dialog-col-title' }, t('dialog.original')),
+          h('pre', { className: 'dsh-xq-pre' }, preview.original),
+        ),
+        h('section', { className: 'dsh-xq-dialog-col' },
+          h('h4', { className: 'dsh-xq-dialog-col-title' }, t('dialog.rewritten')),
+          h('pre', { className: 'dsh-xq-pre' }, preview.rewritten),
+        ),
+      ),
+      pendingLlm ? h('div', { className: 'dsh-xq-dialog-status', role: 'status' }, t('dialog.pending')) : null,
+      (previewError || error) ? h('div', { className: 'dsh-xq-dialog-error', role: 'alert' },
+        previewError || error,
+        llmFailed ? h('button', {
+          type: 'button',
+          className: 'dsh-xq-fallback',
+          disabled: quickDisabled,
+          onClick: runLocal,
+        }, t('btn.fallback')) : null,
+      ) : null,
+      h('div', { className: 'dsh-xq-dialog-footer' },
+        h('button', {
+          type: 'button',
+          className: 'dsh-xq-dialog-cancel',
+          disabled: !pendingLlm && writeBlocked,
+          onClick: reroll,
+        }, pendingLlm ? t('btn.cancel') : t('dialog.reroll')),
+        h('button', {
+          ref: replaceRef,
+          type: 'button',
+          className: 'dsh-xq-dialog-replace',
+          disabled: pendingLlm || writeBlocked || preview.sessionId !== props.sessionId || text !== preview.baseRaw,
+          onClick: handleReplace,
+        }, t('dialog.replace')),
+        h('button', { type: 'button', className: 'dsh-xq-dialog-cancel', onClick: closePreview }, t('dialog.close')),
+      ))) : null
 
       return h(React.Fragment, null,
-        h('span', { className: 'dsh-xq-slot', 'data-dsh-xqcify': 'slot' },
-          h('button', {
-            ref: buttonRef,
-            type: 'button',
-            className: 'dsh-xq-trigger',
-            title: accessibleLabel,
-            'aria-label': accessibleLabel,
-            disabled: blocked,
-            onClick: rewrite,
-            'data-dsh-xqcify': 'trigger',
-          }, h(Glyph, { size: 18 })),
-          undo ? h('button', {
-            type: 'button',
-            className: 'dsh-xq-undo',
-            title: t('button.undo'),
-            'aria-label': t('button.undo'),
-            disabled: undoBlocked,
-            onClick: undoApply,
-            'data-dsh-xqcify': 'undo',
-          }, h(UndoGlyph, { size: 15 })) : null,
-        ),
-        error && Portal ? h(Portal, null,
-          h('div', { className: 'dsh-xq-toast', role: 'alert' },
-            h('span', null, error),
+        h('div', { className: 'dsh-xq-dock-wrap', 'data-dsh-xqcify': 'dock' },
+          h('div', { className: 'dsh-xq-dock', role: 'toolbar', 'aria-label': t('button.label') },
             h('button', {
               type: 'button',
-              className: 'dsh-xq-toast-close',
-              onClick: () => setError(null),
-              'aria-label': t('button.dismiss'),
-              title: t('button.dismiss'),
-            }, h(CloseGlyph, { size: 14 })),
+              className: 'dsh-xq-action dsh-xq-action-primary',
+              title: quickTitle,
+              'aria-label': quickTitle,
+              disabled: quickDisabled,
+              onClick: runLocal,
+            }, t('btn.quick')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-xq-action' + (pendingLlm ? ' dsh-xq-action-active' : ''),
+              title: aiTitle,
+              'aria-label': aiTitle,
+              disabled: pendingLlm ? false : aiDisabled,
+              onClick: runLlm,
+            }, pendingLlm ? t('btn.cancel') : t('btn.llm')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-xq-action' + (personaActive ? ' dsh-xq-action-active' : ''),
+              title: t('btn.persona'),
+              'aria-label': t('btn.persona'),
+              'aria-pressed': personaActive,
+              disabled: writeBlocked,
+              onClick: togglePersona,
+            }, personaActive ? t('btn.personaActive') : t('btn.persona')),
+            undoActive ? h('button', {
+              type: 'button',
+              className: 'dsh-xq-action',
+              title: t('btn.restore'),
+              'aria-label': t('btn.restore'),
+              disabled: restoreDisabled,
+              onClick: handleRestore,
+            }, t('btn.restore')) : null,
+            notice ? h('span', { className: 'dsh-xq-notice', role: 'status' }, notice) : null,
+            (!preview && error) ? h('span', { className: 'dsh-xq-error', role: 'alert' },
+              error,
+              llmFailed ? h('button', {
+                type: 'button',
+                className: 'dsh-xq-fallback',
+                disabled: quickDisabled,
+                onClick: runLocal,
+              }, t('btn.fallback')) : null,
+            ) : null,
           ),
-        ) : null,
+        ),
+        dialogNode ? (Portal ? h(Portal, null, dialogNode) : dialogNode) : null,
       )
     }
 
     const CSS = `
-.dsh-xq-slot,.dsh-xq-settings,.dsh-xq-toast{--dsh-xq-muted:color-mix(in srgb,var(--dsw-alias-label-primary) 78%,var(--dsw-alias-label-secondary))}
-.dsh-xq-slot{display:inline-flex;align-items:center;gap:2px;flex:none}
-.dsh-xq-trigger,.dsh-xq-undo{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsh-xq-muted);cursor:pointer;font:inherit;transition:background-color .15s ease,color .15s ease}
-.dsh-xq-trigger:hover:not(:disabled),.dsh-xq-undo:hover:not(:disabled){background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary)}
-.dsh-xq-trigger:focus-visible,.dsh-xq-undo:focus-visible,.dsh-xq-tier:focus-visible,.dsh-xq-switch:focus-visible,.dsh-xq-toast-close:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.dsh-xq-trigger:disabled,.dsh-xq-undo:disabled{opacity:.45;cursor:not-allowed}
-.dsh-xq-trigger svg,.dsh-xq-undo svg{display:block}
+.dsh-xq-dock-wrap,.dsh-xq-settings,.dsh-xq-overlay,.dsh-xq-dialog{--dsh-xq-muted:color-mix(in srgb,var(--dsw-alias-label-primary) 78%,var(--dsw-alias-label-secondary))}
+.dsh-xq-dock-wrap{width:100%;max-width:var(--dsh-composer-card-max-width,820px);margin:0 auto;box-sizing:border-box;padding:0 calc(var(--dsh-composer-side-clearance,0px) + 16px) 8px}
+.dsh-xq-dock{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px}
+.dsh-xq-action{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:transparent;font:inherit;font-size:12px;line-height:18px;color:var(--dsh-xq-muted);cursor:pointer;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+.dsh-xq-action:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.dsh-xq-action-primary{border-color:var(--dsw-alias-label-primary);background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-weight:600}
+.dsh-xq-action-primary:hover:not(:disabled){background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base)}
+.dsh-xq-action-active{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);box-shadow:inset 0 0 0 1px var(--dsw-alias-brand-primary)}
+.dsh-xq-action:disabled{opacity:.45;cursor:not-allowed}
+.dsh-xq-action:focus-visible,.dsh-xq-tier:focus-visible,.dsh-xq-switch:focus-visible,.dsh-xq-save:focus-visible,.dsh-xq-link-button:focus-visible,.dsh-xq-dialog-close:focus-visible,.dsh-xq-dialog-cancel:focus-visible,.dsh-xq-dialog-replace:focus-visible,.dsh-xq-fallback:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.dsh-xq-notice{font-size:12px;line-height:18px;color:var(--dsh-xq-muted)}
+.dsh-xq-error{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:var(--dsw-alias-bg-layer-1);font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary)}
+.dsh-xq-fallback{padding:2px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:transparent;font:inherit;font-size:11.5px;color:var(--dsw-alias-label-primary);cursor:pointer}
+.dsh-xq-fallback:disabled{opacity:.45;cursor:not-allowed}
+.dsh-xq-overlay{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:24px;background:color-mix(in srgb,var(--dsw-alias-bg-base) 78%,transparent);box-sizing:border-box}
+.dsh-xq-dialog{display:flex;flex-direction:column;width:min(860px,100%);max-height:min(84vh,680px);overflow:hidden;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);box-shadow:0 24px 64px color-mix(in srgb,var(--dsw-alias-label-secondary) 22%,transparent);font-family:inherit;font-size:13px;line-height:1.6}
+.dsh-xq-dialog *{box-sizing:border-box}
+.dsh-xq-dialog-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dsh-xq-dialog-title-wrap{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dsh-xq-dialog-title{margin:0;font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.dsh-xq-dialog-subtitle{margin:0;font-size:11.5px;color:var(--dsh-xq-muted)}
+.dsh-xq-dialog-close{display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsh-xq-muted);cursor:pointer;font:inherit}
+.dsh-xq-dialog-close:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.dsh-xq-dialog-columns{flex:1;display:flex;min-height:0}
+.dsh-xq-dialog-col{flex:1;min-width:0;display:flex;flex-direction:column;padding:12px 16px}
+.dsh-xq-dialog-col + .dsh-xq-dialog-col{border-left:1px solid var(--dsw-alias-border-l1)}
+.dsh-xq-dialog-col-title{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--dsh-xq-muted)}
+.dsh-xq-pre{flex:1;min-height:0;margin:0;overflow:auto;font:inherit;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary);white-space:pre-wrap;word-break:break-word}
+.dsh-xq-dialog-status{flex:none;padding:8px 16px;border-top:1px solid var(--dsw-alias-border-l1);font-size:12px;color:var(--dsh-xq-muted)}
+.dsh-xq-dialog-error{flex:none;margin:0 16px 12px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:var(--dsw-alias-bg-layer-1);font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary)}
+.dsh-xq-dialog-footer{flex:none;display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:12px 16px;border-top:1px solid var(--dsw-alias-border-l1)}
+.dsh-xq-dialog-replace{padding:6px 14px;border:1px solid transparent;border-radius:8px;background:var(--dsw-alias-label-primary);font:inherit;font-size:13px;color:var(--dsw-alias-bg-base);cursor:pointer}
+.dsh-xq-dialog-cancel{padding:6px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;font:inherit;font-size:13px;color:var(--dsw-alias-label-primary);cursor:pointer}
+.dsh-xq-dialog-replace:disabled,.dsh-xq-dialog-cancel:disabled{opacity:.45;cursor:not-allowed}
 .dsh-xq-settings{display:flex;flex-direction:column;gap:16px;max-width:640px;padding:2px;color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:1.6}
 .dsh-xq-settings *{box-sizing:border-box}
 .dsh-xq-settings-head{display:flex;align-items:center;gap:12px}
 .dsh-xq-mark{display:grid;place-items:center;flex:none;width:36px;height:36px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
 .dsh-xq-settings-title{margin:0;font-size:16px;line-height:24px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .dsh-xq-settings-desc{margin:2px 0 0;font-size:12px;line-height:18px;color:var(--dsh-xq-muted)}
-.dsh-xq-section{display:flex;flex-direction:column;gap:8px;padding-top:14px;border-top:1px solid var(--dsw-alias-border-l1)}
+.dsh-xq-section{display:flex;flex-direction:column;gap:10px;padding-top:14px;border-top:1px solid var(--dsw-alias-border-l1)}
 .dsh-xq-section-head{display:flex;flex-direction:column;gap:2px}
 .dsh-xq-label{font-size:13px;line-height:20px;font-weight:600;color:var(--dsw-alias-label-primary)}
-.dsh-xq-hint{font-size:12px;line-height:18px;color:var(--dsh-xq-muted)}
+.dsh-xq-hint{margin:0;font-size:12px;line-height:18px;color:var(--dsh-xq-muted)}
 .dsh-xq-segment{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .dsh-xq-tier{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:transparent;color:var(--dsh-xq-muted);font:inherit;text-align:left;cursor:pointer;transition:background-color .15s ease,border-color .15s ease}
 .dsh-xq-tier:hover{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2)}
@@ -1730,13 +2603,26 @@ const xqcifyEngine = xqcifyEngineModule.exports;
 .dsh-xq-switch.is-on{background:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-label-primary)}
 .dsh-xq-knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--dsw-alias-label-primary);transition:transform .15s ease,background-color .15s ease}
 .dsh-xq-switch.is-on .dsh-xq-knob{transform:translateX(16px);background:var(--dsw-alias-bg-base)}
+.dsh-xq-field{display:flex;flex-direction:column;gap:8px}
+.dsh-xq-field-row{display:flex;flex-direction:column;gap:6px}
+.dsh-xq-select,.dsh-xq-input{padding:5px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px}
+.dsh-xq-select{width:100%;max-width:400px}
+.dsh-xq-input{width:100%}
+.dsh-xq-input-row{display:flex;flex-wrap:wrap;gap:8px}
+.dsh-xq-input-row .dsh-xq-input{flex:1 1 220px;min-width:0}
+.dsh-xq-timeout{width:140px}
+.dsh-xq-link-button{padding:2px 0;border:0;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;text-decoration:underline;cursor:pointer}
+.dsh-xq-skill-list{margin:0;padding-left:18px;color:var(--dsh-xq-muted);font-size:12px;line-height:18px}
 .dsh-xq-settings-note{margin:0;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--dsw-alias-state-warn-primary);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px}
+.dsh-xq-settings-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1)}
+.dsh-xq-save{padding:6px 16px;border:1px solid transparent;border-radius:8px;background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font:inherit;font-size:13px;cursor:pointer}
+.dsh-xq-save:disabled{opacity:.45;cursor:not-allowed}
+.dsh-xq-saved{font-size:12px;color:var(--dsh-xq-muted)}
+.dsh-xq-error-text{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary);border-left:3px solid var(--dsw-alias-state-error-primary);padding-left:8px}
 .dsh-xq-settings-footer{display:flex;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;line-height:16px;color:var(--dsh-xq-muted)}
-.dsh-xq-toast{position:fixed;right:16px;bottom:96px;z-index:1300;display:flex;align-items:flex-start;gap:10px;max-width:min(420px,calc(100vw - 32px));padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:12px;line-height:18px;box-shadow:0 16px 40px color-mix(in srgb,var(--dsw-alias-label-secondary) 22%,transparent)}
-.dsh-xq-toast-close{display:inline-flex;align-items:center;justify-content:center;flex:none;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsh-xq-muted);cursor:pointer;font:inherit}
-.dsh-xq-toast-close:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+@media (max-width:720px){.dsh-xq-dialog-columns{flex-direction:column;overflow:auto}.dsh-xq-dialog-col{flex:none}.dsh-xq-dialog-col + .dsh-xq-dialog-col{border-left:0;border-top:1px solid var(--dsw-alias-border-l1)}.dsh-xq-pre{max-height:28vh}}
 @media (max-width:640px){.dsh-xq-segment{grid-template-columns:1fr}.dsh-xq-tier{flex-direction:row;align-items:baseline;gap:8px}}
-@media (prefers-reduced-motion:reduce){.dsh-xq-trigger,.dsh-xq-undo,.dsh-xq-tier,.dsh-xq-switch,.dsh-xq-knob{transition:none}}
+@media (prefers-reduced-motion:reduce){.dsh-xq-action,.dsh-xq-tier,.dsh-xq-switch,.dsh-xq-knob{transition:none}}
 `
 
     function apply(ctx) {
@@ -1753,13 +2639,13 @@ const xqcifyEngine = xqcifyEngineModule.exports;
         document.head.appendChild(style)
         return () => { style.remove() }
       }, 'dsh-xqcify: styles')
-      ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
-        name: 'conversation.input.right',
+      ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+        name: 'conversation.input.dock',
         id: 'xqcify',
-        order: 21,
+        order: 26,
         label: () => t('button.label'),
         locale: NS,
-      }, XQcifyButton))
+      }, XQcifyDock))
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
         id: 'dsh-xqcify',
